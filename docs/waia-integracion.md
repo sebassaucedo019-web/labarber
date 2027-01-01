@@ -8,10 +8,12 @@ assets y la PWA ya no forman parte del servicio. También se retiraron el comand
 Los enlaces enviados anteriormente dejan de abrir una agenda; no se convierten
 en accesos de Google.
 
-La integración con Google Calendar está pendiente. Retirar la interfaz no copia
-citas ni activa sincronización. Las reservas y consultas continúan usando la
-base existente. Este documento conserva su ruta anterior para mantener los enlaces
-desde otras guías.
+La sincronización de salida bot → Google Calendar ya está implementada en el código
+local, pero requiere configuración y no se ha probado con un calendario real.
+Retirar la interfaz no copia citas ni activa la sincronización. Las reservas y
+consultas continúan usando PostgreSQL como fuente de verdad. Editar eventos en
+Google no modifica las citas del bot. Este documento conserva su ruta anterior
+para mantener los enlaces desde otras guías.
 
 ## Arquitectura y decisiones
 
@@ -25,8 +27,8 @@ lo que el remitente diga ser.
 
 Estados: confirmed, arrived, in_service, completed, cancelled, no_show. Las
 reservas arrived/in_service/completed/no_show siguen ocupando su horario original;
-solo cancelled libera la reserva. Se conservan los intervalos actuales de 30 min
-como duración estimada, sin inventar nuevas duraciones por servicio.
+solo cancelled libera la reserva. Los inicios usan intervalos de 30 min y la
+duración se configura por servicio en `SERVICES`; no existe duración implícita.
 
 Las reservas y sus avisos se guardan en una misma transacción. Un sondeo durable
 de la base prepara recordatorios; no depende de temporizadores por cita ni de
@@ -55,7 +57,8 @@ Las antiguas cuentas y sesiones web no conceden acceso a WhatsApp ni a Google.
 
 ## Directorio y horarios
 
-Sin `BARBERS`, se conservan Obed, Jesús y Yadier y las variables `BARBER_*_WA_ID`.
+Sin `BARBERS`, el directorio queda vacío. Se retiró el fallback de barberos anteriores;
+las antiguas variables `BARBER_*_WA_ID` ya no conceden permisos.
 `OWNER_WA_ID` identifica al administrador. Un teléfono vacío no habilita acceso.
 Los teléfonos inválidos se rechazan al arrancar; no se corrigen ni inventan.
 
@@ -68,11 +71,14 @@ no añade elementos al anterior. Ejemplo con un número ficticio:
 
 Los días son `0` lunes a `6` domingo; los horarios son minutos desde medianoche,
 en intervalos de 30 minutos. En el ejemplo: lunes 09–13 y 14–20; martes 10–19.
-Si se especifica `hours`, los días omitidos están cerrados. Si no se especifica,
-se mantiene 09–20 todos los días. Cambiar el nombre de un barbero con citas
+Los días omitidos están cerrados. Sin `hours`, no hay horarios habilitados y
+la configuración se considera incompleta. Cambiar el nombre de un barbero con citas
 existentes requiere una migración explícita: no renombrarlo como si fuera uno nuevo.
-La zona del negocio continúa siendo `America/Chihuahua`; cambiar de ciudad exige
-revisar también las fechas históricas. La duración permanece estimada en 30 min.
+La zona del negocio es `BUSINESS_TIMEZONE`, sin ciudad predeterminada. Las fechas
+persisten en UTC y se muestran en esa zona; la migración histórica de filas antiguas
+sigue interpretando sus horas originales como Chihuahua. No importar citas de otra
+barbería. La duración y tarifa se configuran por servicio; las reservas nuevas
+guardan su precio acordado y no se revalúan al cambiar el catálogo.
 
 ## Estados y bloqueos
 

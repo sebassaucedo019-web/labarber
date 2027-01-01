@@ -1,14 +1,13 @@
 import logging
 from datetime import datetime, timedelta
 from uuid import uuid4
-from zoneinfo import ZoneInfo
 
 from pydantic_ai import RunContext
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from app import staff
+from app import business, staff
 from app.agent.confirmation import confirm_action
 from app.agent.deps import BotDeps
 from app.config import get_settings
@@ -29,23 +28,13 @@ from app.scheduling import (
 from app.staff import scope as staff_scope
 from app.store.models import Appointment
 
-SERVICES = {
-    "corte normal": 120,
-    "corte clásico": 150,
-    "corte clasico": 150,
-    "barba y corte": 200,
-    "servicio completo": 300,
-}
-MENU_SENTINEL = "__BARBER_CG_MENU_SENT__"
-OPEN_HOUR = 9
-CLOSE_HOUR = 20
-BUSINESS_TZ = ZoneInfo("America/Chihuahua")
+MENU_SENTINEL = "__WHATSAPP_MENU__"
 logger = logging.getLogger(__name__)
 
 
 def _now() -> datetime:
-    """Hora local de Chihuahua sin tz para compararla con SQLite."""
-    return datetime.now(BUSINESS_TZ).replace(tzinfo=None)
+    """Hora civil del negocio; la persistencia convierte a UTC."""
+    return datetime.now(business.timezone()).replace(tzinfo=None)
 
 
 def _parse_datetime(value: str) -> datetime | None:
@@ -58,18 +47,11 @@ def _parse_datetime(value: str) -> datetime | None:
 
 
 def _service_key(service: str) -> str | None:
-    normalized = " ".join(service.lower().strip().split())
-    if normalized == "corte clasico":
-        normalized = "corte clásico"
-    return normalized if normalized in SERVICES else None
+    return business.service_key(service)
 
 
 def _barber_key(barber: str) -> str | None:
     return staff.key(barber)
-
-
-def _valid_slot(starts_at: datetime) -> bool:
-    return OPEN_HOUR <= starts_at.hour < CLOSE_HOUR and starts_at.minute in (0, 30)
 
 
 def buscar_pedido(ctx: RunContext[BotDeps], numero_pedido: str) -> str:
@@ -77,10 +59,11 @@ def buscar_pedido(ctx: RunContext[BotDeps], numero_pedido: str) -> str:
     return f"Pedido {numero_pedido}: función no disponible en {get_settings().business_name}."
 
 
+@business.require_business
 def consultar_disponibilidad(
     ctx: RunContext[BotDeps], fecha: str, barbero: str, servicio: str | None = None
 ) -> str:
-    """Consulta las horas ocupadas para una fecha YYYY-MM-DD."""
+    """Consulta los horarios disponibles para un servicio y fecha YYYY-MM-DD."""
     try:
         day = datetime.strptime(fecha.strip(), "%Y-%m-%d").date()
     except ValueError:
@@ -93,12 +76,17 @@ def consultar_disponibilidad(
     service = _service_key(servicio) if servicio else None
     if servicio and service is None:
         return "Necesito un servicio válido para consultar su disponibilidad."
-    if not servicio and get_settings().service_durations:
+    durations = {service_duration(name) for name in get_settings().services}
+    if not servicio and len(durations) != 1:
         return "¿Qué servicio quieres? Necesito su duración para revisar espacios completos."
     free_times = [
         at.strftime("%H:%M")
         for at in available_times(
-            ctx.deps.db, barber, day, _now(), service_duration(service or "corte normal")
+            ctx.deps.db,
+            barber,
+            day,
+            _now(),
+            service_duration(service) if service else next(iter(durations)),
         )
     ]
     return f"Horarios disponibles para {fecha}: {', '.join(free_times) or 'no hay espacios'}."
@@ -180,14 +168,17 @@ def _staff_access(wa_id: str) -> tuple[bool, str | None]:
 
 
 def _format_appointment(appointment: Appointment) -> str:
-    price = SERVICES.get(appointment.service, 0)
+    # Old reservations have no stored price. Never invent $0 or replace
+    # their agreed tariff with today's catalog price.
+    price = f" (${appointment.price_mxn:f} MXN)" if appointment.price_mxn is not None else ""
     return (
         f"{appointment.starts_at:%d/%m/%Y} {appointment.starts_at:%H:%M} — "
-        f"{appointment.customer_name}, {appointment.service} (${price} MXN), "
+        f"{appointment.customer_name}, {appointment.service}{price}, "
         f"con {appointment.barber or 'barbero por asignar'}"
     )
 
 
+@business.require_business
 def ver_siguiente_cita(ctx: RunContext[BotDeps]) -> str:
     """Muestra la siguiente cita al dueño o al barbero que consulta."""
     is_admin, barber_filter = _staff_access(ctx.deps.wa_id)
@@ -204,6 +195,7 @@ def ver_siguiente_cita(ctx: RunContext[BotDeps]) -> str:
     return f"La siguiente cita es el {_format_appointment(appointment)}."
 
 
+@business.require_business
 def ver_agenda(ctx: RunContext[BotDeps]) -> str:
     """Lista citas próximas: el dueño ve todas; cada barbero ve las suyas."""
     is_admin, barber_filter = _staff_access(ctx.deps.wa_id)
@@ -221,12 +213,14 @@ def ver_agenda(ctx: RunContext[BotDeps]) -> str:
     return header + "\n" + "\n".join(_format_appointment(row) for row in rows)
 
 
+@business.require_business
 def mostrar_menu_principal(ctx: RunContext[BotDeps]) -> str:
     """Muestra botones cuando la IA identifica un saludo o bienvenida."""
     ctx.deps.menu_sent = True
     return MENU_SENTINEL
 
 
+@business.require_business
 def consultar_mi_cita(ctx: RunContext[BotDeps]) -> str:
     """Muestra al cliente sus próximas citas sin exponer la agenda de otros."""
     if staff_scope(ctx.deps.wa_id) is not None:
@@ -246,6 +240,7 @@ def consultar_mi_cita(ctx: RunContext[BotDeps]) -> str:
     return "Tus próximas citas son:\n" + "\n".join(f"• {_format_appointment(row)}" for row in rows)
 
 
+@business.require_business
 def agendar(
     ctx: RunContext[BotDeps], fecha_hora: str, servicio: str, nombre: str, barbero: str
 ) -> str:
@@ -255,6 +250,7 @@ def agendar(
     return _book_appointment(ctx, fecha_hora, servicio, nombre, barbero, ctx.deps.wa_id)
 
 
+@business.require_business
 def agendar_para_cliente(
     ctx: RunContext[BotDeps],
     fecha_hora: str,
@@ -294,6 +290,7 @@ def agendar_para_cliente(
 
 
 @close_calendar_transaction
+@business.require_business
 def _book_appointment(
     ctx: RunContext[BotDeps],
     fecha_hora: str,
@@ -310,9 +307,8 @@ def _book_appointment(
     if starts_at is None:
         return "Necesito fecha y hora como AAAA-MM-DD HH:MM."
     if service is None:
-        return (
-            "Ese servicio no existe. Ofrecemos corte normal, corte clásico, "
-            "barba y corte o servicio completo."
+        return "Ese servicio no existe. Servicios disponibles: " + ", ".join(
+            get_settings().services
         )
     if barber is None:
         return "Elige uno de estos barberos: " + ", ".join(staff.names()) + "."
@@ -328,7 +324,7 @@ def _book_appointment(
             if staff_booking
             else ("También necesito tu nombre para reservar la cita.")
         )
-    if error := booking_time_error(starts_at, _now()):
+    if error := booking_time_error(starts_at, _now(), duration):
         return error
     calendar_lock(ctx.deps.db)
     conflict = ctx.deps.db.scalar(
@@ -357,9 +353,10 @@ def _book_appointment(
             "name": nombre.strip()[:120],
             "barber": barber,
             "duration_minutes": duration,
+            "price_mxn": business.price_text(service),
             **({"customer_phone": customer} if staff_booking else {}),
         },
-        f"Reservar para {nombre.strip()[:120]}: {service} (${SERVICES[service]} MXN), "
+        f"Reservar para {nombre.strip()[:120]}: {service} (${business.price_text(service)} MXN), "
         f"{starts_at:%d/%m/%Y %H:%M} con {barber}."
         + (f"\nTeléfono del cliente: +{customer}." if staff_booking else ""),
     ):
@@ -368,6 +365,7 @@ def _book_appointment(
         wa_id=customer,
         customer_name=nombre.strip()[:120],
         service=service,
+        price_mxn=get_settings().services[service].price_mxn,
         barber=barber,
         starts_at=starts_at,
         duration_minutes=duration,
@@ -403,7 +401,7 @@ def _book_appointment(
         raise
     confirmation = (
         f"Cita confirmada para {nombre.strip()}, {service} "
-        f"(${SERVICES[service]} MXN), el {starts_at:%d/%m/%Y} "
+        f"(${business.price_text(service)} MXN), el {starts_at:%d/%m/%Y} "
         f"a las {starts_at:%H:%M}, con {barber}."
     )
     ctx.deps.completed_actions.append(confirmation)
@@ -411,6 +409,7 @@ def _book_appointment(
 
 
 @close_calendar_transaction
+@business.require_business
 def cancelar_cita(
     ctx: RunContext[BotDeps],
     fecha_hora: str,
@@ -452,8 +451,12 @@ def cancelar_cita(
         if barber_filter:
             return "No encontré una cita de ese barbero en ese horario."
         return "No encontré una cita confirmada en ese horario."
-    if not is_admin and barber_filter is None and starts_at - _now() < timedelta(hours=3):
-        return "No se puede cancelar con menos de 3 horas de anticipación."
+    if (
+        not is_admin
+        and barber_filter is None
+        and starts_at - _now() < timedelta(minutes=get_settings().cancellation_notice_minutes)
+    ):
+        return f"No se puede cancelar con menos de {business.notice_period()} de anticipación."
     if not confirm_action(
         ctx.deps,
         "cancel",
@@ -505,6 +508,7 @@ def _ambiguous_appointments(appointments: list[Appointment]) -> str:
 
 
 @close_calendar_transaction
+@business.require_business
 def reagendar_cita(
     ctx: RunContext[BotDeps],
     fecha_actual: str,
@@ -519,6 +523,7 @@ def reagendar_cita(
     return _reschedule(ctx, fecha_actual, fecha_nueva, nuevo_barbero, cliente, cita_id)
 
 
+@business.require_business
 def reagendar_para_cliente(
     ctx: RunContext[BotDeps],
     fecha_actual: str,
@@ -527,7 +532,7 @@ def reagendar_para_cliente(
     cita_id: int | None = None,
     nuevo_barbero: str | None = None,
 ) -> str:
-    """El equipo autoriza y realiza un cambio, incluso con menos de tres horas.
+    """El equipo autoriza y realiza un cambio, incluso fuera del plazo del cliente.
 
     El barbero solo cambia sus citas dentro de su agenda; el dueño puede reasignar.
     Siempre requiere confirmar los datos en un mensaje posterior.
@@ -538,6 +543,7 @@ def reagendar_para_cliente(
 
 
 @close_calendar_transaction
+@business.require_business
 def _reschedule(ctx, fecha_actual, fecha_nueva, nuevo_barbero, cliente, cita_id):
     actor_scope = staff_scope(ctx.deps.wa_id)
     old = _parse_datetime(fecha_actual)
@@ -588,11 +594,14 @@ def _reschedule(ctx, fecha_actual, fecha_nueva, nuevo_barbero, cliente, cita_id)
         return "Elige uno de estos barberos: " + ", ".join(staff.names()) + "."
     if new == old and target_barber == appointment.barber:
         return f"La cita ya tiene ese horario y barbero: {_format_appointment(appointment)}."
-    if error := booking_time_error(new, _now()):
+    if error := booking_time_error(new, _now(), appointment.duration_minutes):
         return error
-    if actor_scope is None and old - _now() < timedelta(hours=3):
+    if actor_scope is None and old - _now() < timedelta(
+        minutes=get_settings().cancellation_notice_minutes
+    ):
         return (
-            "Faltan menos de 3 horas: el cambio requiere autorización del equipo. "
+            f"Faltan menos de {business.notice_period()}: "
+            "el cambio requiere autorización del equipo. "
             "Tu cita sigue igual. ¿Quieres que solicitemos ayuda a tu barbero?"
         )
     if actor_scope not in (None, "all", target_barber):
@@ -695,6 +704,7 @@ def _reschedule(ctx, fecha_actual, fecha_nueva, nuevo_barbero, cliente, cita_id)
     return confirmation
 
 
+@business.require_business
 def escalar_humano(ctx: RunContext[BotDeps], motivo: str) -> str:
     """Solicita atención humana cuando no es una duda resoluble por el bot.
 

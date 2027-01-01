@@ -6,7 +6,6 @@ import time
 from contextvars import copy_context
 from datetime import datetime
 from uuid import uuid4
-from zoneinfo import ZoneInfo
 
 from pydantic_ai.messages import (
     ModelMessagesTypeAdapter,
@@ -19,6 +18,7 @@ from pydantic_ai.usage import UsageLimits
 from redis.exceptions import WatchError
 from sqlalchemy.orm import Session
 
+from app import business
 from app.agent.agent import get_agent
 from app.agent.deps import BotDeps
 from app.agent.history import conversational_context, trim_history
@@ -52,7 +52,6 @@ INTERRUPTED_REPLY = (
     "Se interrumpió el proceso. Consulta tu cita para comprobar cómo quedó "
     "antes de volver a pedir un cambio."
 )
-BUSINESS_TZ = ZoneInfo("America/Chihuahua")
 _runner: asyncio.Runner | None = None
 
 
@@ -137,7 +136,8 @@ def process_wa_id(wa_id: str) -> None:
         )
         text_messages = [value for value in messages if decode_notice(wa_id, value) is None]
         reply_key, started_key = f"reply:{wa_id}", f"batch-started:{wa_id}"
-        reply = decode(r.get(reply_key))
+        # A paused/unconfigured business must not resend an old booking/menu reply.
+        reply = decode(r.get(reply_key)) if business.ready() else business.SETUP_REPLY
         if reply is None:
             if r.exists(started_key):
                 # A worker can die after a tool commits. Never repeat a mutation
@@ -254,6 +254,8 @@ def _action_reply(deps: BotDeps) -> str | None:
 
 
 def _run_agent(session: Session, wa_id: str, prompt: str) -> str:
+    if not business.ready():
+        return business.SETUP_REPLY
     deps = BotDeps(wa_id=wa_id, db=session, user_message=prompt)
     try:
         raw_history = load_history(session, wa_id)
@@ -297,7 +299,7 @@ def _run_agent(session: Session, wa_id: str, prompt: str) -> str:
             )
             _save_history_safely(session, wa_id, history)
             return direct_reply
-        current_local = datetime.now(BUSINESS_TZ)
+        current_local = datetime.now(business.timezone())
         current_timestamp = current_local.strftime("%Y-%m-%d %H:%M")
         safety_note = (
             "[El mensaje contiene lenguaje ofensivo: no lo repitas ni lo conviertas en "
@@ -306,7 +308,7 @@ def _run_agent(session: Session, wa_id: str, prompt: str) -> str:
             else ""
         )
         dated_prompt = (
-            f"[Fecha y hora actual en Chihuahua: {current_timestamp}. "
+            f"[Fecha y hora actual en {get_settings().business_timezone}: {current_timestamp}. "
             "Interpreta hoy, mañana y expresiones como 'dentro de dos horas' desde este momento. "
             "Para una cita redondea al siguiente bloque de 30 minutos "
             "y usa formato AAAA-MM-DD HH:MM.]\n"

@@ -3,6 +3,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 
 import pytest
+from conftest import set_test_env
 from pydantic_ai.messages import ModelResponse, TextPart, ToolCallPart, ToolReturnPart
 from pydantic_ai.models.function import FunctionModel
 from sqlalchemy import create_engine, select
@@ -35,7 +36,7 @@ def staff(monkeypatch):
         "BARBER_JESUS_WA_ID": JESUS,
         "BARBER_YADIER_WA_ID": YADIER,
     }.items():
-        monkeypatch.setenv(key, value)
+        set_test_env(monkeypatch, key, value)
     get_settings.cache_clear()
     yield
     get_settings.cache_clear()
@@ -82,7 +83,7 @@ def test_client_keeps_customer_menu(staff, monkeypatch):
 
 
 def test_owner_who_is_also_jesus_gets_general_agenda_menu(staff, monkeypatch):
-    monkeypatch.setenv("BARBER_JESUS_WA_ID", OWNER)
+    set_test_env(monkeypatch, "BARBER_JESUS_WA_ID", OWNER)
     get_settings.cache_clear()
     post = Mock(return_value=Mock())
     monkeypatch.setattr(sender.httpx, "post", post)
@@ -139,7 +140,7 @@ def test_staff_cannot_create_personal_booking_even_with_confirmation(staff, db, 
 def test_old_customer_proposal_cannot_be_confirmed_after_becoming_staff(db, monkeypatch):
     ctx = SimpleNamespace(deps=BotDeps(wa_id=OBED, db=db, user_message="Quiero una cita"))
     assert "Confirmas" in tools.agendar(ctx, "2090-01-02 12:00", "corte normal", "Obed", "Yadier")
-    monkeypatch.setenv("BARBER_OBED_WA_ID", OBED)
+    set_test_env(monkeypatch, "BARBER_OBED_WA_ID", OBED)
     get_settings.cache_clear()
     ctx.deps = BotDeps(wa_id=OBED, db=db, user_message="Si confirmo")
     result = tools.agendar(ctx, "2090-01-02 12:00", "corte normal", "Obed", "Yadier")
@@ -416,7 +417,7 @@ def test_owner_books_for_any_barber(staff, db, barber, recipient):
 
 
 def test_owner_also_jesus_must_choose_barber_and_receives_one_reply(staff, db, monkeypatch):
-    monkeypatch.setenv("BARBER_JESUS_WA_ID", OWNER)
+    set_test_env(monkeypatch, "BARBER_JESUS_WA_ID", OWNER)
     get_settings.cache_clear()
     assert "Elige el barbero" in _register(db, OWNER)
     assert db.scalar(select(PendingAction)) is None
@@ -477,7 +478,7 @@ def test_staff_proposal_cannot_be_confirmed_twice_in_same_turn(staff, db):
 
 def test_role_revoked_before_confirmation_cannot_create_appointment(staff, db, monkeypatch):
     _register(db)
-    monkeypatch.setenv("BARBER_OBED_WA_ID", "")
+    set_test_env(monkeypatch, "BARBER_OBED_WA_ID", "")
     get_settings.cache_clear()
     assert "Solo el equipo autorizado" in _register(db, message="Si confirmo", barbero="Obed")
     assert db.scalar(select(Appointment)) is None
@@ -486,7 +487,7 @@ def test_role_revoked_before_confirmation_cannot_create_appointment(staff, db, m
 def test_new_staff_identity_cannot_confirm_old_client_proposal(db, monkeypatch):
     ctx = SimpleNamespace(deps=BotDeps(wa_id=OBED, db=db, user_message="Reserva para Ana"))
     tools.agendar(ctx, "2090-01-02 12:00", "corte normal", "Ana", "Obed")
-    monkeypatch.setenv("BARBER_OBED_WA_ID", OBED)
+    set_test_env(monkeypatch, "BARBER_OBED_WA_ID", OBED)
     get_settings.cache_clear()
     assert "¿Confirmas?" in _register(db, message="Si confirmo")
     assert db.scalar(select(Appointment)) is None

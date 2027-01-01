@@ -1,0 +1,58 @@
+# Solo para pruebas con datos sintéticos, sin puertos públicos ni salida a internet.
+x-bot: &bot
+  image: red-level-check
+  depends_on:
+    postgres:
+      condition: service_healthy
+    redis:
+      condition: service_healthy
+  environment:
+    PORT: "8765"
+    DATABASE_URL: postgresql://postgres@postgres:5432/postgres
+    REDIS_URL: redis://redis:6379/0
+    BUSINESS_NAME: Red Level Barber (CI)
+    BUSINESS_CONFIG_CONFIRMED: "true"
+    BUSINESS_TIMEZONE: Etc/UTC
+    BARBERS: '[{"name":"Prueba","hours":{"0":[[540,720]]}}]'
+    SERVICES: '{"ensayo":{"price_mxn":1,"duration_minutes":30}}'
+    CANCELLATION_NOTICE_MINUTES: "0"
+    AUTOMATIC_NOTICES_ENABLED: "false"
+    GOOGLE_CALENDAR_ENABLED: "false"
+    META_APP_SECRET: smoke-test-only
+    META_WEBHOOK_VERIFY_TOKEN: smoke-verify
+    WHATSAPP_PHONE_NUMBER_ID: "123456789"
+    WHATSAPP_ACCESS_TOKEN: smoke-offline
+    OPENAI_API_KEY: smoke-offline
+    OPENAI_MODEL: smoke-offline
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_HOST_AUTH_METHOD: trust
+    healthcheck:
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "postgres"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+  redis:
+    image: redis:7-alpine
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+  web:
+    <<: *bot
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request as u; u.urlopen('http://127.0.0.1:8765/ready',timeout=5)"]
+      interval: 3s
+      timeout: 6s
+      retries: 30
+  worker:
+    <<: *bot
+    command: ["python", "-m", "app.queue.worker"]
+
+networks:
+  default:
+    internal: true

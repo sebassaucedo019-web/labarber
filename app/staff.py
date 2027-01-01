@@ -9,11 +9,7 @@ from app.identity import normalize_phone
 
 def roster() -> list[BarberConfig]:
     s = get_settings()
-    return s.barbers or [
-        BarberConfig(name="Obed", phone=s.barber_obed_wa_id),
-        BarberConfig(name="Jesús", phone=s.barber_jesus_wa_id),
-        BarberConfig(name="Yadier", phone=s.barber_yadier_wa_id),
-    ]
+    return s.barbers
 
 
 def names() -> list[str]:
@@ -56,6 +52,6 @@ def working_slot(barber: str, at: datetime, duration_minutes: int = 30) -> bool:
         or duration_minutes % 30
     ):
         return False
-    windows = [[540, 1200]] if member.hours is None else member.hours.get(str(at.weekday()), [])
+    windows = (member.hours or {}).get(str(at.weekday()), [])
     minute = at.hour * 60 + at.minute
     return any(start <= minute and minute + duration_minutes <= end for start, end in windows)

@@ -1,12 +1,23 @@
 # Solo valores no secretos. Aplicar en ambos servicios del NUEVO proyecto.
 # Referencias validas si las bases nuevas se llaman exactamente Postgres y Redis.
 BUSINESS_NAME=Red Level Barber
+BUSINESS_CONFIG_CONFIRMED=false
+SERVICES={}
+BARBERS=[]
 DATABASE_URL=${{Postgres.DATABASE_URL}}
 REDIS_URL=${{Redis.REDIS_URL}}
 AUTOMATIC_NOTICES_ENABLED=false
 CALENDAR_UTC_MIGRATION_ENABLED=false
+GOOGLE_CALENDAR_ENABLED=false
+# Completar solo después de crear un calendario exclusivo y compartirlo con la cuenta de servicio.
+GOOGLE_CALENDAR_ID=
+GOOGLE_SERVICE_ACCOUNT_JSON=
+# Ejemplo de forma únicamente: {"<nombre confirmado>":"<color 1-11>"}; usar IDs distintos.
+GOOGLE_CALENDAR_COLORS={}
 
 # Completar los secretos y OPENAI_MODEL directamente en Railway Variables.
 # No copiar el .env local: contiene configuracion del negocio anterior.
-# No poner BARBERS=[]: activa el directorio anterior como fallback.
+# BARBERS=[] deja el directorio vacío; ya no hay barberos predeterminados.
+# Pendientes BUSINESS_TIMEZONE y CANCELLATION_NOTICE_MINUTES: usar datos confirmados.
+# Solo habilitar BUSINESS_CONFIG_CONFIRMED después de completar la configuración.
 # Estos valores por si solos NO habilitan Google Calendar.

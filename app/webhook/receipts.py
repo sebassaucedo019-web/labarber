@@ -3,6 +3,7 @@
 from datetime import UTC, datetime, timedelta
 
 from sqlalchemy import select
+from sqlalchemy.orm import load_only
 
 from app.config import get_settings
 from app.identity import normalize_phone, phone_aliases
@@ -56,7 +57,14 @@ def process_receipts(payload):
             callback = receipt.get("biz_opaque_callback_data", "")
             try:
                 prefix, identity, event_id = callback.split(":")
-                if prefix != "waia" or not identity.isdigit() or len(event_id) != 32:
+                if (
+                    prefix != "waia"
+                    or not identity.isascii()
+                    or not identity.isdecimal()
+                    or len(identity) > 19
+                    or not 0 < int(identity) <= 2**63 - 1
+                    or len(event_id) != 32
+                ):
                     continue
                 timestamp = message_time(receipt.get("timestamp"))
                 if timestamp is None:
@@ -175,7 +183,9 @@ def process_opt_out(payload):
                     session.commit()
                     continue
                 rows = session.scalars(
-                    select(Appointment).where(Appointment.wa_id.in_(phone_aliases(phone)))
+                    select(Appointment)
+                    .options(load_only(Appointment.id, Appointment.reminder_consent))
+                    .where(Appointment.wa_id.in_(phone_aliases(phone)))
                 ).all()
                 for row in rows:
                     if row.reminder_consent:

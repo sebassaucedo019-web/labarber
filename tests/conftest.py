@@ -1,3 +1,4 @@
+import json
 import os
 
 import fakeredis
@@ -16,7 +17,26 @@ _TEST_ENV = {
     "BARBER_JESUS_WA_ID": "",
     "BARBER_YADIER_WA_ID": "",
     "ESCALATION_WEBHOOK_URL": "",
-    "BARBERS": "[]",
+    "BARBERS": json.dumps(
+        [
+            {"name": name, "phone": "", "hours": {str(i): [[540, 1200]] for i in range(7)}}
+            for name in ("Obed", "Jesús", "Yadier")
+        ]
+    ),
+    "BUSINESS_CONFIG_CONFIRMED": "true",
+    "BUSINESS_TIMEZONE": "America/Chihuahua",
+    "CANCELLATION_NOTICE_MINUTES": "180",
+    "SERVICES": json.dumps(
+        {
+            name: {"price_mxn": price, "duration_minutes": 30}
+            for name, price in {
+                "corte normal": 120,
+                "corte clásico": 150,
+                "barba y corte": 200,
+                "servicio completo": 300,
+            }.items()
+        }
+    ),
     "AUTOMATIC_NOTICES_ENABLED": "false",
     "REMINDER_TEMPLATE_NAME": "",
     "TURN_TEMPLATE_NAME": "",
@@ -28,13 +48,39 @@ _TEST_ENV = {
     "MAX_PENDING_MESSAGES": "40",
     "GLOBAL_AI_TURNS_PER_MINUTE": "60",
     "CALENDAR_UTC_MIGRATION_ENABLED": "false",
+    "GOOGLE_CALENDAR_ENABLED": "false",
+    "GOOGLE_CALENDAR_ID": "",
+    "GOOGLE_SERVICE_ACCOUNT_JSON": "",
+    "GOOGLE_CALENDAR_COLORS": "{}",
 }
+
+
+def set_test_env(monkeypatch, name, value):
+    """Migrate historical test identities to the explicit BARBERS configuration."""
+    names = {
+        "BARBER_OBED_WA_ID": "Obed",
+        "BARBER_JESUS_WA_ID": "Jesús",
+        "BARBER_YADIER_WA_ID": "Yadier",
+    }
+    if name not in names:
+        monkeypatch.setenv(name, value)
+        return
+    roster = json.loads(os.environ["BARBERS"])
+    for entry in roster:
+        if entry["name"] == names[name]:
+            entry["phone"] = value
+    monkeypatch.setenv("BARBERS", json.dumps(roster))
 
 
 def pytest_configure(config: pytest.Config) -> None:
     """Fija env de prueba antes de importar el agente (evita leer un placeholder local)."""
     for key, value in _TEST_ENV.items():
         os.environ[key] = value
+
+    from app.config import Settings
+
+    # Do not mix local business credentials or integrations into any test run.
+    Settings.model_config["env_file"] = None
 
 
 @pytest.fixture(scope="session", autouse=True)
@@ -58,6 +104,7 @@ def _required_env(monkeypatch: pytest.MonkeyPatch) -> None:
 @pytest.fixture(autouse=True)
 def _no_live_http(monkeypatch: pytest.MonkeyPatch) -> None:
     import httpx
+    import requests
     from pydantic_ai import models
 
     def blocked(*args, **kwargs):
@@ -65,6 +112,7 @@ def _no_live_http(monkeypatch: pytest.MonkeyPatch) -> None:
 
     monkeypatch.setattr(httpx.HTTPTransport, "handle_request", blocked)
     monkeypatch.setattr(httpx.AsyncHTTPTransport, "handle_async_request", blocked)
+    monkeypatch.setattr(requests.sessions.Session, "request", blocked)
     monkeypatch.setattr(models, "ALLOW_MODEL_REQUESTS", False)
 
 

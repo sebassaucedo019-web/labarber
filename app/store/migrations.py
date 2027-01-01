@@ -1,6 +1,7 @@
 """Transactional, one-time conversion of legacy Chihuahua calendar timestamps."""
 
 from datetime import datetime
+from zoneinfo import ZoneInfo
 
 from sqlalchemy import DateTime, bindparam, text
 
@@ -58,7 +59,11 @@ def migrate_calendar_utc(connection, preexisting_tables: set[str]):
                 value = row[field]
                 if isinstance(value, str):
                     value = datetime.fromisoformat(value)
-                changes[field] = to_utc(value) if value is not None else None
+                # Legacy rows were written in Chihuahua, regardless of a new
+                # business configuration. Never reinterpret them in another zone.
+                changes[field] = (
+                    to_utc(value, zone=ZoneInfo("America/Chihuahua")) if value is not None else None
+                )
             connection.execute(statement, changes)
     connection.execute(
         text("INSERT INTO schema_migrations (name) VALUES (:name)"), {"name": CALENDAR_MIGRATION}

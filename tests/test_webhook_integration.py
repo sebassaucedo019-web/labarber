@@ -66,6 +66,16 @@ def test_other_business_number_is_ignored(client):
     assert Queue("agente-whatsapp", connection=redis).count == 0
 
 
+def test_deep_signed_json_is_rejected_without_server_error(client):
+    http, _ = client
+    raw = b'{"nested":' + b"[" * 3000 + b"0" + b"]" * 3000 + b"}"
+    signature = "sha256=" + hmac.new(b"test-secret", raw, hashlib.sha256).hexdigest()
+    assert (
+        http.post("/webhook", content=raw, headers={"x-hub-signature-256": signature}).status_code
+        == 400
+    )
+
+
 @pytest.mark.parametrize(
     "data",
     [

@@ -1,18 +1,19 @@
 # Preparación del despliegue de Red Level Barber
 
-Estado al 8 de noviembre de 2026: archivos de preparación locales; **no se ha
-desplegado Red Level Barber ni conectado Google Calendar**. Solo está confirmado
-el nombre del nuevo negocio. No registrar todavía el webhook de sus clientes.
+Según el reporte del operador, Railway ya tiene PostgreSQL/Redis nuevos, pero
+**el funcionamiento del despliegue no está verificado desde este entorno**.
+La sincronización bot → Google Calendar ya está en el código local, pero sigue
+desactivada y no está conectada ni probada con un calendario real. Solo está
+confirmado el nombre del negocio.
+No registrar todavía el webhook de sus clientes.
 
 ## Versiones verificadas
 
-- GitHub `main`, comprobado en la página del repositorio:
-  [`844bbcb9e2174932987523e13d9f9147d0c10f73`](https://github.com/sebassaucedo019-web/labarber/commit/844bbcb9e2174932987523e13d9f9147d0c10f73).
-  Conserva BARBER CG, `app/agenda.py`, `app/panel.py` y sus plantillas.
-- HEAD local: `b7c57cf885eadf0dc9f74ad66eee5d6256ba3f8b`, dos commits por delante
-  de esa versión remota. Retira la agenda web.
-- La adaptación a Red Level y otras correcciones están sin commit. Ninguno de
-  los hashes anteriores incluye todos esos cambios ni estos archivos.
+- Base de la auditoría en `main`:
+  [`ee8b0d87a751c173396a1137923f54a9be4b0e58`](https://github.com/sebassaucedo019-web/labarber/commit/ee8b0d87a751c173396a1137923f54a9be4b0e58),
+  «Prepara Red Level Barber para Railway». Ya retira la agenda web.
+- Las correcciones de configuración, precios, Calendar y webhook están en la
+  rama independiente `red-level-revival`. No están en `ee8b0d8`.
 - No hay un commit desplegado ni un dominio de Red Level verificados.
 
 Antes de publicar en `main`, comprobar si el proyecto anterior tiene autodeploys
@@ -34,7 +35,7 @@ en Railway, por eso no se agregó un `railway.json` en la raíz del repositorio.
 
 | Ajuste | red-level-web | red-level-worker |
 | --- | --- | --- |
-| Repositorio | `sebassaucedo019-web/labarber`, `main` | El mismo |
+| Repositorio | `sebassaucedo019-web/labarber`, rama `red-level-revival` hasta integrar los cambios en `main` | El mismo |
 | Commit | Una versión revisada de Red Level | Exactamente la misma versión |
 | Root Directory | Raíz del repositorio | Raíz del repositorio |
 | Config File | `/deploy/red-level/railway.web.json` | `/deploy/red-level/railway.worker.json` |
@@ -71,18 +72,45 @@ Ingresar directamente en Railway Variables, con valores propios de Red Level:
 | `OPENAI_MODEL` | Conservar la elección del usuario: `gpt-6-luna`; acceso real pendiente de verificar. No sustituir silenciosamente. |
 | `OWNER_WA_ID` | Número confirmado del nuevo dueño; no copiar el de BARBER CG. Pendiente. |
 | `BARBERS` | JSON con nombres, teléfonos y turnos confirmados de Red Level. Pendiente. |
+| `SERVICES` | JSON por nombre de servicio, con `price_mxn` y `duration_minutes`. Pendiente. |
+| `BUSINESS_TIMEZONE` | Zona IANA confirmada de la barbería. Pendiente. |
+| `CANCELLATION_NOTICE_MINUTES` | Anticipación confirmada para cancelaciones/cambios del cliente; `0` permite cambios hasta la cita. Pendiente. |
+| `BUSINESS_CONFIG_CONFIRMED` | Mantener `false` hasta confirmar los datos y políticas; después `true` en ambos servicios. |
+| `GOOGLE_CALENDAR_ENABLED` | `false` hasta verificar acceso de escritura al calendario dedicado. Opcional. |
+| `GOOGLE_CALENDAR_ID` | ID del calendario dedicado; no usar el alias `primary`. |
+| `GOOGLE_SERVICE_ACCOUNT_JSON` | JSON íntegro de la cuenta de servicio; secreto solo en Railway. |
+| `GOOGLE_CALENDAR_COLORS` | JSON `{"Nombre confirmado":"1","Otro nombre":"2"}`, ID distinto (1–11) por barbero. |
 
-`BARBERS` sí está soportada. **Omitirla o usar `[]` activa Obed/Jesús/Yadier**;
-no representa un negocio sin equipo. Cada entrada usa `name`, `phone` y `hours`.
+`BARBERS` sí está soportada. **Omitirla o usar `[]` deja el equipo vacío y pausa
+la atención**; no activa contactos heredados. Cada entrada usa `name`, `phone` y `hours`.
 `hours` mapea días `0` (lunes) a `6` (domingo) a intervalos de minutos desde
-medianoche, en múltiplos de 30. Los días omitidos están cerrados cuando hay
-`hours`; omitir `hours` activa por defecto 09:00–20:00 todos los días. No inventar
+medianoche, en múltiplos de 30. Los días omitidos están cerrados;
+omitir `hours` deja la configuración incompleta. No inventar
 nombres, teléfonos ni turnos para completar el JSON.
 
-Mantener sin configurar los contactos `BARBER_OBED_WA_ID`, `BARBER_JESUS_WA_ID`
-y `BARBER_YADIER_WA_ID`; usar un directorio `BARBERS` completo y confirmado.
+Las variables heredadas `BARBER_OBED_WA_ID`, `BARBER_JESUS_WA_ID`
+y `BARBER_YADIER_WA_ID` ya no se consumen; usar `BARBERS` completo y confirmado.
 No copiar `.env`, claves, contactos, URLs de escalado o webhooks CRM anteriores.
 No imprimir las variables resueltas ni guardarlas en Git o en este documento.
+
+`SERVICES` acepta esta estructura, usando datos reales confirmados en lugar
+de los marcadores: `{"<nombre>": {"price_mxn": "<precio MXN>", "duration_minutes": <minutos>}}`.
+El precio admite dos decimales y la duración bloques de 30 minutos, de 30 a 720.
+`SERVICE_DURATIONS` es una compatibilidad opcional para ajustar duraciones de
+nombres ya presentes en `SERVICES`; se recomienda definirlas en un solo lugar.
+No hay catálogo ni tarifas implícitas.
+
+Cuando faltan esos datos o la confirmación, el worker devuelve un aviso de
+configuración pendiente, no llama al modelo ni registra/cambia citas y no despacha
+avisos pendientes. Las bajas `BAJA`/`STOP` y recibos de Meta siguen procesándose.
+`/health` puede devolver 200 mientras `/ready` devuelve 503. El estado
+`configuration_pending` indica que faltan datos o confirmación, o que no hay
+ningún turno configurado. Si el perfil está completo y no aparece un worker
+con actividad reciente en `agente-whatsapp`, se obtiene `worker_unavailable`.
+`unavailable` indica un error al consultar las dependencias. Revisar las
+referencias a Redis y PostgreSQL en ambos servicios y los logs del worker.
+La clave de OpenAI y los otros secretos requeridos siguen siendo necesarios
+para arrancar; esta pausa no sustituye las credenciales.
 
 `AUTOMATIC_NOTICES_ENABLED=false` mantiene apagados los recordatorios automáticos,
 pero **no** impide las respuestas normales ni todos los avisos de citas. Por eso
@@ -93,72 +121,77 @@ no rellenarlas con nombres inventados. No hace falta configurar Groq para este p
 
 ## Bloqueos de negocio antes de conectar WhatsApp
 
-- Confirmar catálogo, precios y duración. `app/agent/tools.py` aún contiene los
-  cuatro servicios y tarifas anteriores. `SERVICE_DURATIONS` solo ajusta duración
-  de esos nombres: no cambia catálogo ni precios.
-- Confirmar ciudad/zona horaria. `app/scheduling.py`, `app/agent/tools.py` y otras
-  rutas todavía usan `America/Chihuahua`; una variable `TZ` del contenedor no
-  sustituye esas constantes.
+- Confirmar catálogo, precios y duración en `SERVICES`. Las citas nuevas guardan
+  su precio acordado; cambiar el catálogo no cambia precios de citas existentes.
+- Confirmar ciudad y `BUSINESS_TIMEZONE`. Una variable `TZ` del contenedor no
+  sustituye esta configuración. La base conserva UTC.
 - Confirmar turnos, dueño/barberos, anticipación y reglas de cancelación/cambio.
-  El código todavía conserva reglas anteriores, incluidas las tres horas.
+  Configurar `CANCELLATION_NOTICE_MINUTES`; revisar `BOOKING_MIN_NOTICE_MINUTES`
+  (predeterminado 0) y `BOOKING_MAX_ADVANCE_DAYS` (sin límite si se omite).
 - Completar ubicación, pagos y aviso de privacidad de Red Level en el brief.
-- Retirar las referencias operativas heredadas; la nota de pendientes del prompt
-  no desactiva las herramientas que todavía contienen esas reglas.
+- Poner `BUSINESS_CONFIG_CONFIRMED=true` solo después de revisar lo anterior,
+  con el mismo perfil en web y worker. No copiar la configuración sintética de tests.
+
+El arranque agrega `appointments.price_mxn` si falta, sin borrar tablas ni
+inventar precios para filas históricas. Estas conservan precio desconocido (`NULL`).
 
 Para la nueva base vacía, dejar `CALENDAR_UTC_MIGRATION_ENABLED=false`:
 el código local la inicializa directamente en UTC. No importar datos de BARBER CG
 ni habilitar una migración de su base. Véase `docs/12-correcciones-auditoria.md`
 si en otro trabajo se necesita migrar datos históricos.
 
-## Google Calendar: integración pendiente
+## Google Calendar: sincronización bot → calendario
 
-No se encontró cliente Google, configuración de credenciales/calendario, llamadas
-a la API ni persistencia del identificador de evento en el código de aplicación.
-`app/store/calendar_time.py` convierte horas a UTC; **no** conecta Google Calendar.
-No se agregan variables Google que el programa no reconoce.
+La integración ya está en el código local, pero **no se ha conectado ni probado
+con un calendario real**. PostgreSQL sigue siendo la fuente de verdad. Al crear,
+mover o cancelar una cita, guarda un trabajo durable en la misma transacción. El
+worker envía cambios en orden por cita, con ID de evento estable y reintentos
+limitados. Cada barbero tiene un color. No se incluyen teléfonos ni se invita a
+clientes. Editar un evento en Google no cambia ni bloquea citas del bot.
 
-Implementación necesaria en el repositorio antes de declarar esta parte conectada:
+Para activarla en Railway, configura en ambos servicios el mismo calendario,
+ID, cuenta de servicio y colores. Comparte el calendario con la cuenta de servicio
+en modo **Hacer cambios en eventos** y habilita Calendar API en Google Cloud.
+Guarda el JSON de la cuenta únicamente como secreto en Railway. Mantén
+`GOOGLE_CALENDAR_ENABLED=false` hasta verificar permisos.
 
-1. Un calendario normal dedicado, propiedad del negocio; habilitar Calendar API
-   en su proyecto de Google Cloud. No hacen falta páginas de reservas premium.
-2. Autenticación con credenciales propias. Si se usa cuenta de servicio, compartir
-   ese calendario con su correo y permiso de modificar eventos. Guardar la clave
-   únicamente como secreto en Railway; nunca hacer público el calendario.
-3. Configuración validada para el calendario, credenciales, zona horaria confirmada
-   y colores por identificador estable de barbero. Definir nombres de variables
-   al implementar y documentar cuáles consume el worker.
-4. Mantener PostgreSQL como fuente de verdad. Registrar las operaciones de
-   sincronización de forma durable junto con la transacción de la cita, y
-   procesarlas con reintentos acotados y estados visibles de error.
-5. Persistir calendario e ID de evento por cita; usar un ID estable compatible
-   con Google para que un timeout/reintento no cree duplicados. Actualizar el
-   mismo evento al reagendar, cambiar de barbero/servicio o cancelar.
-6. Exportar nombre del barbero, cliente, servicio, inicio y fin con zona horaria;
-   no incluir teléfonos u otros datos innecesarios ni enviar invitaciones a
-   clientes automáticamente. Definir el tratamiento de eventos borrados a mano.
-7. Probar creación, cambio, cancelación, cambio de barbero/color, reintento tras
-   timeout, orden de operaciones y recuperación de fallos con datos sintéticos.
-   Probar después un calendario de prueba propio, sin mensajes a clientes reales.
+Los colores deben tener las llaves exactas de `BARBERS` y un ID de color
+distinto entre 1 y 11 por persona. No renombres barberos ya sincronizados sin
+plan para migrar sus eventos.
+
+Comandos operativos, desde el worker y con las mismas variables:
+
+- `python -m app.google_calendar_sync --check-read`: prueba lectura; no escritura.
+- `python -m app.google_calendar_sync --test-write`: crea y elimina un evento
+  privado temporal para probar escritura en el calendario dedicado.
+- `python -m app.google_calendar_sync --enqueue-existing`: encola citas futuras
+  activas que existían antes de habilitar Calendar.
+- `python -m app.google_calendar_sync --status`: muestra conteos de trabajos.
+- `python -m app.google_calendar_sync --retry-failed`: reintenta fallos tras
+  corregir su causa. Los eventos borrados manualmente requieren revisión.
+
+Los trabajos guardan el calendario original; si cambia `GOOGLE_CALENDAR_ID`,
+se detienen en vez de redirigirse a otro calendario. No hay sincronización de
+Google hacia el bot.
 
 Primera etapa: bot → Google Calendar. Editar en Google no modificará reservas
 ni bloqueará horarios en el bot hasta implementar expresamente esa dirección.
 Un solo calendario compartido muestra todas sus citas a quienes tienen acceso;
 los colores no crean permisos por barbero.
 
+## Prueba aislada en Linux
+
+La acción `Red Level Docker` construye una sola imagen por subida a
+`red-level-revival`. Usa `compose.smoke.yml` con datos ficticios, una red
+interna sin puertos publicados y bases temporales. Verifica el puerto 8765,
+las dos rutas de salud, el challenge, la firma del webhook y un trabajo
+sin mensajes pendientes. No necesita secretos ni acceso a servicios externos.
+El resultado corresponde al commit probado y no acredita el entorno de Railway.
+
 ## Verificación de un despliegue futuro
 
-Verificación realizada en esta preparación (8 de noviembre de 2026):
-
-- JSON de ambos servicios parseado; comprobados Dockerfile compartido, arranque
-  distinto, healthcheck exclusivo de web, una réplica y suspensión desactivada.
-- Suite local: **377 pruebas aprobadas en 46.33 s**, con HTTP real y solicitudes
-  al modelo bloqueados por las fixtures. Fue necesario permitir sockets locales
-  para que `asyncio` funcionara en Windows. Python local: 3.14; Docker usa 3.11.
-- Ruff (`F,E9,B,UP`) y `git diff --check` aprobados.
-- Build Docker no ejecutado: el daemon de Docker Desktop no está disponible.
-- Railway pidió iniciar sesión en el navegador integrado. No se crearon servicios,
-  variables, bases, dominios ni despliegues desde esta preparación.
-- No se hizo commit ni push; no se enviaron mensajes ni se crearon eventos Google.
+Los resultados de la revisión local y sus límites están registrados en
+`docs/13-auditoria-red-level.md`. No sustituyen las siguientes pruebas de despliegue:
 
 - Ejecutar `python -m pytest -q` y revisar `docs/06-checklist-pre-lanzamiento.md`.
   Registrar las limitaciones; los tests con SQLite/fakeredis no prueban los
@@ -175,8 +208,9 @@ Verificación realizada en esta preparación (8 de noviembre de 2026):
   web y registrar `https://<dominio-real>/webhook` en la aplicación Meta correcta.
 - Comprobar recepción, ejecución de cola y respuesta con destinatarios de prueba
   autorizados para Red Level. No reutilizar los números de prueba del negocio anterior.
-- Verificar Calendar por separado. HTTP 200 en `/health` no demuestra sincronización
-  de citas ni entrega de WhatsApp. Registrar pruebas y pendientes de forma separada.
+- Verificar Calendar por separado con `--check-read`, después `--test-write`
+  en el calendario dedicado, y revisar `--status`. HTTP 200 en `/health` no
+  demuestra sincronización de citas ni entrega de WhatsApp.
 
 ## Referencias de configuración
 

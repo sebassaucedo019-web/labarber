@@ -6,6 +6,7 @@ from datetime import UTC, datetime, timedelta
 import httpx
 from sqlalchemy import exists, select, update
 
+from app import business
 from app.config import get_settings
 from app.identity import normalize_phone
 from app.scheduling import calendar_lock, local_now
@@ -66,7 +67,10 @@ def stage_notice(session, row, kind, now):
     if recent:
         return None
     business = get_settings().business_name
-    message = f"Hola, {row.customer_name}. Tu cita en {business} está próxima, a las {row.starts_at:%H:%M}."
+    message = (
+        f"Hola, {row.customer_name}. Tu cita en {business} está próxima, "
+        f"a las {row.starts_at:%H:%M}."
+    )
     if kind == "next_turn":
         message += " Tu barbero ya terminó su servicio anterior."
     message += " ¡Te esperamos!"
@@ -86,6 +90,8 @@ def stage_notice(session, row, kind, now):
 
 
 def reconcile_reminders(now=None):
+    if not business.ready():
+        return 0
     now = now or local_now()
     with get_session() as session:
         calendar_lock(session)

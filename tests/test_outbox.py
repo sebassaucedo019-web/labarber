@@ -7,6 +7,7 @@ from unittest.mock import Mock
 from uuid import uuid4
 
 import pytest
+from conftest import set_test_env
 from sqlalchemy import create_engine, func, inspect, select
 from sqlalchemy.orm import sessionmaker
 
@@ -40,7 +41,7 @@ def database(tmp_path, monkeypatch):
         "BARBER_OBED_WA_ID": OBED,
         "BARBER_JESUS_WA_ID": JESUS,
     }.items():
-        monkeypatch.setenv(key, value)
+        set_test_env(monkeypatch, key, value)
     get_settings.cache_clear()
     yield factory
     engine.dispose()
@@ -276,7 +277,7 @@ def test_same_event_deduplicates_mexican_number_aliases(database):
 
 
 def test_owner_also_assigned_barber_receives_one_notice(database, monkeypatch):
-    monkeypatch.setenv("BARBER_OBED_WA_ID", "5216141111111")
+    set_test_env(monkeypatch, "BARBER_OBED_WA_ID", "5216141111111")
     get_settings.cache_clear()
     with database() as session:
         act(session, "book")

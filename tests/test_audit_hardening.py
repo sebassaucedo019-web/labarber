@@ -5,6 +5,7 @@ from types import SimpleNamespace
 from unittest.mock import Mock
 
 import pytest
+from conftest import set_test_env
 from sqlalchemy import create_engine, select
 from sqlalchemy.orm import sessionmaker
 
@@ -29,8 +30,8 @@ def database(tmp_path, monkeypatch):
     Base.metadata.create_all(engine)
     factory = sessionmaker(bind=engine, expire_on_commit=False)
     monkeypatch.setattr(tools, "_now", lambda: NOW)
-    monkeypatch.setenv("BARBER_OBED_WA_ID", OBED)
-    monkeypatch.setenv("OWNER_WA_ID", OWNER)
+    set_test_env(monkeypatch, "BARBER_OBED_WA_ID", OBED)
+    set_test_env(monkeypatch, "OWNER_WA_ID", OWNER)
     get_settings.cache_clear()
     yield factory
     engine.dispose()

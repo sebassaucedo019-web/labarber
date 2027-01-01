@@ -2,6 +2,7 @@ from datetime import datetime, timedelta
 from types import SimpleNamespace
 
 import pytest
+from conftest import set_test_env
 from sqlalchemy import create_engine, select
 from sqlalchemy.orm import Session
 
@@ -75,10 +76,10 @@ def test_cancelar_respeta_tres_horas():
 
 
 def _set_staff_ids(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("OWNER_WA_ID", "5216110000000")
-    monkeypatch.setenv("BARBER_OBED_WA_ID", "5216111111111")
-    monkeypatch.setenv("BARBER_JESUS_WA_ID", "5216112222222")
-    monkeypatch.setenv("BARBER_YADIER_WA_ID", "5216113333333")
+    set_test_env(monkeypatch, "OWNER_WA_ID", "5216110000000")
+    set_test_env(monkeypatch, "BARBER_OBED_WA_ID", "5216111111111")
+    set_test_env(monkeypatch, "BARBER_JESUS_WA_ID", "5216112222222")
+    set_test_env(monkeypatch, "BARBER_YADIER_WA_ID", "5216113333333")
     get_settings.cache_clear()
 
 

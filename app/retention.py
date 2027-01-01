@@ -6,7 +6,7 @@ from datetime import UTC, datetime, timedelta
 
 from sqlalchemy import delete, exists, func, select
 
-from app.store.calendar_time import BUSINESS_TZ
+from app import business
 from app.store.models import Conversation, MessageLog, PendingAction
 
 
@@ -17,7 +17,7 @@ def purge_history(session, days: int, *, apply: bool = False, now: datetime | No
     if now.tzinfo is None:
         raise ValueError("La hora debe incluir zona horaria")
     cutoff = now.astimezone(UTC) - timedelta(days=days)
-    local = now.astimezone(BUSINESS_TZ).replace(tzinfo=None)
+    local = now.astimezone(business.timezone()).replace(tzinfo=None)
     filters = {
         "message_logs": (MessageLog, MessageLog.created_at < cutoff),
         "conversations": (

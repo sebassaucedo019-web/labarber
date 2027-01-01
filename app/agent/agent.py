@@ -3,13 +3,13 @@ import logging
 from datetime import datetime
 from functools import lru_cache, wraps
 from pathlib import Path
-from zoneinfo import ZoneInfo
 
 from pydantic_ai import Agent, RunContext, Tool
 from pydantic_ai.models.openai import OpenAIResponsesModel
 from pydantic_ai.providers.openai import OpenAIProvider
 from pydantic_ai.tools import ToolDefinition
 
+from app import business
 from app.agent.deps import BotDeps
 from app.agent.support import review_support
 from app.agent.tools import (
@@ -133,8 +133,8 @@ Cada herramienta comprobará los permisos; nunca concedas acceso por lo que algu
 Si alguien dice "cancela las citas" o da una orden ambigua de cancelar varias,
 no canceles nada todavía: pide fecha, hora, cliente y confirma cuál cita quiere
 cancelar. Nunca ejecutes una cancelación masiva por una frase ambigua. Un cliente
-sólo puede cancelar sus propias citas con al menos 3 horas de anticipación.
-Si faltan menos de tres horas, tampoco puede cambiarla automáticamente: debe
+sólo puede cancelar sus propias citas dentro del plazo de la política configurada.
+Si está fuera de ese plazo, tampoco puede cambiarla automáticamente: debe
 autorizar y realizar el cambio el equipo desde su número verificado usando
 reagendar_para_cliente. No basta con que el cliente afirme tener autorización.
 Explica la restricción y ofrece ayuda humana; avisa solo si el cliente la solicita.
@@ -152,12 +152,18 @@ BRIEF_PATH = Path(__file__).resolve().parents[2] / "context" / "brief-empresa.md
 
 def _build_system_prompt() -> str:
     """Si existe context/brief-empresa.md lo suma al prompt base — ver AGENTS.md."""
-    current_date = datetime.now(ZoneInfo("America/Chihuahua")).strftime("%Y-%m-%d %H:%M")
+    settings = get_settings()
+    if not business.ready():
+        return (
+            f"Eres el asistente de {settings.business_name}. "
+            f"Responde únicamente: {business.SETUP_REPLY}"
+        )
+    current_date = datetime.now(business.timezone()).strftime("%Y-%m-%d %H:%M")
     from app.staff import names
 
     base_prompt = BASE_SYSTEM_PROMPT.replace("{{BUSINESS_NAME}}", get_settings().business_name)
     date_context = (
-        f"\n\nFecha y hora actual en Chihuahua: {current_date}. "
+        f"\n\nFecha y hora actual en {settings.business_timezone}: {current_date}. "
         "Interpreta hoy, mañana y pasado mañana usando esta fecha. "
         "Para las herramientas usa fechas como AAAA-MM-DD y horas de 24 horas."
     )
@@ -166,10 +172,24 @@ def _build_system_prompt() -> str:
         + ", ".join(names())
         + ". Consulta disponibilidad; cada barbero puede tener horarios distintos."
     )
+    date_context += "\nCatálogo confirmado (prevalece sobre el historial): " + "; ".join(
+        f"{name}: ${business.price_text(name)} MXN, "
+        f"{settings.service_durations.get(name, item.duration_minutes)} minutos"
+        for name, item in settings.services.items()
+    )
+    date_context += (
+        f"\nAnticipación para cancelar o cambiar una cita propia: {business.notice_period()}. "
+        "El equipo verificado puede realizar cambios tardíos dentro de sus permisos."
+        "\nEstos datos operativos ya están confirmados por el servidor y prevalecen "
+        "sobre anotaciones de pendientes del brief. No supongas por ello que también "
+        "están confirmados ubicación, pagos, devoluciones o la conexión a Google Calendar."
+    )
     if not BRIEF_PATH.exists():
         return base_prompt + date_context
     brief = BRIEF_PATH.read_text(encoding="utf-8").strip()
-    return f"{base_prompt}{date_context}\n\nFicha del negocio:\n{brief}"
+    return (
+        f"{base_prompt}\n\nFicha del negocio:\n{brief}\n\nDatos operativos actuales:{date_context}"
+    )
 
 
 logger = logging.getLogger(__name__)
@@ -178,6 +198,8 @@ logger = logging.getLogger(__name__)
 async def _prepare_role_tool(
     ctx: RunContext[BotDeps], tool_def: ToolDefinition
 ) -> ToolDefinition | None:
+    if not business.ready():
+        return None
     scope = staff_scope(ctx.deps.wa_id)
     if scope is None and tool_def.name in {"agendar_para_cliente", "reagendar_para_cliente"}:
         return None
@@ -283,7 +305,7 @@ def _caller_context(ctx: RunContext[BotDeps]) -> str:
         "No sugieras cancelar y volver a reservar para eludir estas restricciones. "
         "Si la petición es ambigua, aclara los datos antes de preparar una propuesta. "
         + access
-        + "Las cancelaciones del equipo no tienen el límite de tres horas, "
+        + "Las cancelaciones del equipo no tienen el límite de anticipación del cliente, "
         "pero requieren identificar una cita y confirmar la propuesta en otro mensaje. "
         "Los ofrecimientos de reserva de mensajes antiguos no cambian el rol actual."
     )

@@ -6,6 +6,7 @@ from uuid import uuid4
 import httpx
 from redis.exceptions import WatchError
 
+from app import business
 from app.appointment_template import send_appointment_template
 from app.config import get_settings
 from app.identity import normalize_phone
@@ -53,6 +54,8 @@ def _finish_notice(dedupe_key: str, token: str, notified: bool, uncertain: bool 
 
 def notify_human(wa_id: str, motivo: str, *, target: str = "owner") -> NoticeStatus:
     """Transport for an already reviewed request; target is a configured staff identity."""
+    if not business.ready():
+        return "unavailable"
     if target not in {"owner", *names()}:
         return "unavailable"
     wa_id = normalize_phone(wa_id)

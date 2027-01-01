@@ -4,28 +4,115 @@ import re
 import unicodedata
 from difflib import SequenceMatcher
 
-
 _BUSINESS_TERMS = (
-    "barber", "barberia", "cita", "agendar", "agenda", "reservar", "reserva",
-    "servicio", "servicios", "corte", "cortes", "barba", "precio", "precios",
-    "cuanto cuesta", "cuanto sale", "cuanto cobran", "tarifa", "horario",
-    "horarios", "disponibilidad", "disponible", "espacio", "barbero", "barberos",
-    "cabello", "pelo", "bigote", "ceja", "patilla", "perfilado", "rasurar",
-    "degradado", "fade", "clasico", "normal", "juvenil", "nino", "niño", "lavado",
-    "diseño", "diseno", "maquina", "tijera", "cortar", "cortarme", "arreglo",
-    "efectivo", "tarjeta", "transferencia", "pago", "cuanto tardan", "duracion",
-    "ubicacion", "direccion", "estacionamiento", "mapa", "como llego", "abierto",
-    "cerrado", "trabajan", "ofrecen", "hacen", "atienden", "turno", "fila",
-    "obed", "jesus", "yadier", "cancelar", "cancela", "cancelo", "cancelada",
-    "canceladas", "cita", "citas", "reagendar", "reagendo",
-    "cambiar cita", "siguiente cita", "turno", "hoy", "manana", "pasado manana",
-    "dia", "hora", "silla", "atienden", "abren", "cierran", "ubicacion",
-    "direccion", "donde estan", "llegar", "telefono", "whatsapp",
-    "nombre", "la otra", "otra cita", "segunda cita", "viernes", "sabado", "domingo",
-    "lunes", "martes", "miercoles", "jueves",
+    "barber",
+    "barberia",
+    "cita",
+    "agendar",
+    "agenda",
+    "reservar",
+    "reserva",
+    "servicio",
+    "servicios",
+    "corte",
+    "cortes",
+    "barba",
+    "precio",
+    "precios",
+    "cuanto cuesta",
+    "cuanto sale",
+    "cuanto cobran",
+    "tarifa",
+    "horario",
+    "horarios",
+    "disponibilidad",
+    "disponible",
+    "espacio",
+    "barbero",
+    "barberos",
+    "cabello",
+    "pelo",
+    "bigote",
+    "ceja",
+    "patilla",
+    "perfilado",
+    "rasurar",
+    "degradado",
+    "fade",
+    "clasico",
+    "normal",
+    "juvenil",
+    "nino",
+    "niño",
+    "lavado",
+    "diseño",
+    "diseno",
+    "maquina",
+    "tijera",
+    "cortar",
+    "cortarme",
+    "arreglo",
+    "efectivo",
+    "tarjeta",
+    "transferencia",
+    "pago",
+    "cuanto tardan",
+    "duracion",
+    "ubicacion",
+    "direccion",
+    "estacionamiento",
+    "mapa",
+    "como llego",
+    "abierto",
+    "cerrado",
+    "trabajan",
+    "ofrecen",
+    "hacen",
+    "atienden",
+    "turno",
+    "fila",
+    "cancelar",
+    "cancela",
+    "cancelo",
+    "cancelada",
+    "canceladas",
+    "cita",
+    "citas",
+    "reagendar",
+    "reagendo",
+    "cambiar cita",
+    "siguiente cita",
+    "turno",
+    "hoy",
+    "manana",
+    "pasado manana",
+    "dia",
+    "hora",
+    "silla",
+    "atienden",
+    "abren",
+    "cierran",
+    "ubicacion",
+    "direccion",
+    "donde estan",
+    "llegar",
+    "telefono",
+    "whatsapp",
+    "nombre",
+    "la otra",
+    "otra cita",
+    "segunda cita",
+    "viernes",
+    "sabado",
+    "domingo",
+    "lunes",
+    "martes",
+    "miercoles",
+    "jueves",
 )
 _DIRECT_BUSINESS_TERMS = tuple(
-    term for term in _BUSINESS_TERMS
+    term
+    for term in _BUSINESS_TERMS
     if term not in {"hoy", "manana", "pasado manana", "dia", "hora", "silla"}
 )
 
@@ -107,7 +194,9 @@ def is_business_message(text: str, *, has_business_context: bool = False) -> boo
         _TIME_REPLY_RE.fullmatch(normalized) or _DETAIL_REPLY_RE.fullmatch(normalized)
     ):
         return True
-    if _OFF_TOPIC_RE.search(normalized) and not _has_business_term(normalized, _DIRECT_BUSINESS_TERMS):
+    if _OFF_TOPIC_RE.search(normalized) and not _has_business_term(
+        normalized, _DIRECT_BUSINESS_TERMS
+    ):
         return False
     if _APPOINTMENT_ACTION_RE.search(normalized):
         return True
@@ -116,8 +205,10 @@ def is_business_message(text: str, *, has_business_context: bool = False) -> boo
     # explicit off-topic guard above still blocks math, school, weather, etc.
     if has_business_context:
         return True
-    return _has_business_term(normalized) or bool(_BUSINESS_INTENT_RE.search(normalized)) or bool(
-        re.search(r"\b(?:a las|a la|para las|para el)\s+\d{1,2}(?::\d{2})?\b", normalized)
+    return (
+        _has_business_term(normalized)
+        or bool(_BUSINESS_INTENT_RE.search(normalized))
+        or bool(re.search(r"\b(?:a las|a la|para las|para el)\s+\d{1,2}(?::\d{2})?\b", normalized))
     )
 
 
@@ -133,7 +224,4 @@ def is_contextual_follow_up(text: str) -> bool:
 
 def _has_business_term(normalized: str, terms: tuple[str, ...] = _BUSINESS_TERMS) -> bool:
     """Match phrases or complete words so generic text does not pass by accident."""
-    return any(
-        re.search(rf"(?<!\w){re.escape(term)}(?!\w)", normalized)
-        for term in terms
-    )
+    return any(re.search(rf"(?<!\w){re.escape(term)}(?!\w)", normalized) for term in terms)

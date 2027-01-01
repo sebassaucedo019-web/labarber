@@ -6,11 +6,12 @@ WORKDIR /app
 COPY pyproject.toml uv.lock ./
 RUN uv sync --frozen --no-install-project
 
-COPY . .
+COPY README.md ./
+COPY app ./app
+COPY context/brief-empresa.md ./context/brief-empresa.md
 RUN uv sync --frozen
 
 ENV PATH="/app/.venv/bin:$PATH"
 
-# Web (labarber): este CMD respeta $PORT de Railway.
-# Worker (labarber-worker): Custom Start Command = python -m app.queue.worker
+# red-level-web usa este CMD. red-level-worker ejecuta python -m app.queue.worker.
 CMD ["sh", "-c", "exec uvicorn app.main:app --host 0.0.0.0 --port ${PORT:-8000}"]

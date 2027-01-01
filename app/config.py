@@ -1,9 +1,28 @@
+import json
+import unicodedata
+from decimal import Decimal
 from functools import lru_cache
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from pydantic import BaseModel, Field, field_validator, model_validator
+from pydantic import BaseModel, Field, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 _PLACEHOLDER_MODELS = {"", "changeme", "your-model"}
+
+
+def normalized_name(value: str) -> str:
+    return " ".join(
+        "".join(
+            c
+            for c in unicodedata.normalize("NFD", value.casefold())
+            if not unicodedata.combining(c)
+        ).split()
+    )
+
+
+class ServiceConfig(BaseModel):
+    price_mxn: Decimal = Field(ge=0, max_digits=8, decimal_places=2)
+    duration_minutes: int = Field(ge=30, le=720, multiple_of=30)
 
 
 class BarberConfig(BaseModel):
@@ -41,6 +60,7 @@ class Settings(BaseSettings):
     model_config = SettingsConfigDict(
         env_file=".env",
         extra="ignore",
+        hide_input_in_errors=True,
     )
 
     meta_app_secret: str
@@ -68,23 +88,73 @@ class Settings(BaseSettings):
     crm_webhook_url: str | None = None
     escalation_webhook_url: str | None = None
     owner_wa_id: str | None = None
-    barber_obed_wa_id: str | None = None
-    barber_jesus_wa_id: str | None = None
-    barber_yadier_wa_id: str | None = None
     barbers: list[BarberConfig] = Field(default_factory=list)
-    business_name: str = "Red Level Barber"
+    business_name: str = Field(default="Red Level Barber", min_length=1, max_length=120)
+    business_config_confirmed: bool = False
+    business_timezone: str = ""
+    services: dict[str, ServiceConfig] = Field(default_factory=dict)
+    cancellation_notice_minutes: int | None = Field(default=None, ge=0, le=43200)
     automatic_notices_enabled: bool = False
     reminder_template_name: str = ""
     turn_template_name: str = ""
     appointment_template_name: str = ""
     support_template_name: str = ""
     notification_template_language: str = "es_MX"
+    google_calendar_enabled: bool = False
+    google_calendar_id: str = ""
+    google_service_account_json: SecretStr = SecretStr("")
+    google_calendar_colors: dict[str, str] = Field(default_factory=dict)
+
+    @model_validator(mode="after")
+    def valid_google_calendar(self):
+        self.google_calendar_id = self.google_calendar_id.strip()
+        if not self.google_calendar_enabled:
+            return self
+        self.validate_calendar_access()
+        colors = self.google_calendar_colors
+        if (
+            not self.barbers
+            or set(colors) != {barber.name for barber in self.barbers}
+            or len(set(colors.values())) != len(colors)
+            or any(value not in {str(i) for i in range(1, 12)} for value in colors.values())
+        ):
+            raise ValueError(
+                "GOOGLE_CALENDAR_COLORS requiere un ID válido y distinto por barbero (1–11)"
+            )
+        return self
+
+    def validate_calendar_access(self) -> None:
+        """Validate the same destination and identity for probes and live dispatch."""
+        if (
+            not self.google_calendar_id
+            or self.google_calendar_id.casefold() in {"primary", ".", ".."}
+            or len(self.google_calendar_id) > 1024
+            or any(c.isspace() for c in self.google_calendar_id)
+        ):
+            raise ValueError("GOOGLE_CALENDAR_ID debe identificar un calendario dedicado")
+        try:
+            info = json.loads(self.google_service_account_json.get_secret_value())
+            valid = (
+                isinstance(info, dict)
+                and info.get("type") == "service_account"
+                and isinstance(info.get("client_email"), str)
+                and info["client_email"].endswith(".gserviceaccount.com")
+                and isinstance(info.get("private_key"), str)
+                and "BEGIN PRIVATE KEY" in info["private_key"]
+                and info.get("token_uri") == "https://oauth2.googleapis.com/token"
+                and info.get("universe_domain", "googleapis.com") == "googleapis.com"
+            )
+        except (ValueError, TypeError):
+            valid = False
+        if not valid:
+            raise ValueError(
+                "GOOGLE_SERVICE_ACCOUNT_JSON no contiene una cuenta de servicio válida"
+            )
 
     @model_validator(mode="after")
     def valid_booking_policy(self):
-        services = {"corte normal", "corte clásico", "barba y corte", "servicio completo"}
         for service, minutes in self.service_durations.items():
-            if service not in services or minutes < 30 or minutes > 720 or minutes % 30:
+            if service not in self.services or minutes < 30 or minutes > 720 or minutes % 30:
                 raise ValueError(
                     "Duraciones: servicio válido y múltiplos de 30, entre 30 y 720 minutos"
                 )
@@ -94,6 +164,57 @@ class Settings(BaseSettings):
         ):
             raise ValueError("La anticipación mínima debe ser menor que la máxima")
         return self
+
+    @field_validator("business_name")
+    @classmethod
+    def valid_business_name(cls, value):
+        value = value.strip()
+        if not value or any(ord(c) < 32 for c in value):
+            raise ValueError("Nombre del negocio inválido")
+        return value
+
+    @field_validator("business_timezone")
+    @classmethod
+    def valid_timezone(cls, value):
+        value = value.strip()
+        if value:
+            try:
+                ZoneInfo(value)
+            except (ZoneInfoNotFoundError, ValueError) as exc:
+                raise ValueError("Usa una zona horaria IANA válida") from exc
+        return value
+
+    @field_validator("services")
+    @classmethod
+    def valid_services(cls, value):
+        cleaned = {}
+        seen = set()
+        for name, service in value.items():
+            name = " ".join(name.strip().split()).lower()
+            key = normalized_name(name)
+            if not key or len(name) > 80 or key in seen:
+                raise ValueError("Servicios vacíos, duplicados o demasiado largos")
+            seen.add(key)
+            cleaned[name] = service
+        return cleaned
+
+    def business_missing_fields(self) -> list[str]:
+        missing = []
+        if not self.business_config_confirmed:
+            missing.append("BUSINESS_CONFIG_CONFIRMED")
+        if not self.barbers:
+            missing.append("BARBERS")
+        elif any(barber.hours is None for barber in self.barbers) or not any(
+            windows for barber in self.barbers for windows in (barber.hours or {}).values()
+        ):
+            missing.append("BARBERS.hours")
+        if not self.services:
+            missing.append("SERVICES")
+        if not self.business_timezone:
+            missing.append("BUSINESS_TIMEZONE")
+        if self.cancellation_notice_minutes is None:
+            missing.append("CANCELLATION_NOTICE_MINUTES")
+        return missing
 
     @field_validator("barbers")
     @classmethod
@@ -139,9 +260,7 @@ class Settings(BaseSettings):
                 return "postgresql+psycopg://" + value[len(prefix) :]
         return value
 
-    @field_validator(
-        "owner_wa_id", "barber_obed_wa_id", "barber_jesus_wa_id", "barber_yadier_wa_id"
-    )
+    @field_validator("owner_wa_id")
     @classmethod
     def validate_staff_phone(cls, value: str | None) -> str | None:
         from app.identity import normalize_phone

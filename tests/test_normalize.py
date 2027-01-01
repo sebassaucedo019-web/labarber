@@ -3,6 +3,34 @@ import pytest
 from app.webhook.normalize import extract_text_messages
 
 
+@pytest.mark.parametrize("kind", [[], {}, None, 42])
+def test_malformed_message_type_is_ignored_without_crash(kind):
+    payload = {
+        "entry": [
+            {
+                "changes": [
+                    {
+                        "value": {
+                            "messages": [
+                                {"from": "526145555555", "id": "malformed", "type": kind},
+                                {
+                                    "from": "526145555555",
+                                    "id": "valid",
+                                    "type": "text",
+                                    "text": {"body": "Hola"},
+                                },
+                            ]
+                        }
+                    }
+                ]
+            }
+        ]
+    }
+    assert list(extract_text_messages(payload)) == [
+        {"wa_id": "526145555555", "message_id": "valid", "text": "Hola"}
+    ]
+
+
 @pytest.mark.parametrize(
     "kind", ["audio", "image", "video", "document", "location", "sticker", "contacts"]
 )

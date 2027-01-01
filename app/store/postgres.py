@@ -14,7 +14,7 @@ from app.store.models import Appointment, Base, Conversation, MessageLog
 logger = logging.getLogger(__name__)
 
 _database_url = get_settings().database_url
-_engine_options = {"pool_pre_ping": True}
+_engine_options = {"pool_pre_ping": True, "hide_parameters": True}
 if _database_url.startswith("sqlite"):
     _engine_options["connect_args"] = {"check_same_thread": False}
 else:
@@ -42,6 +42,7 @@ def init_db() -> None:
             connection.execute(text("ALTER TABLE appointments ADD COLUMN barber VARCHAR(80)"))
         additions = {
             "appointments": {
+                "price_mxn": "NUMERIC(10, 2)",
                 "duration_minutes": "INTEGER NOT NULL DEFAULT 30",
                 "arrived_at": "TIMESTAMP",
                 "started_at": "TIMESTAMP",

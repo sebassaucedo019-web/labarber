@@ -115,3 +115,15 @@ def test_ambiguous_confirmation_does_not_write(db, answer):
     book(context(db, "Quiero cita"))
     assert "¿Confirmas?" in book(context(db, answer))
     assert db.scalar(select(Appointment)) is None
+
+
+def test_explicit_verb_cannot_confirm_the_opposite_action(db):
+    target = when()
+    book(context(db, "Reserva"), target)
+    assert "¿Confirmas?" in book(context(db, "cancélala porfa"), target)
+    assert db.scalar(select(Appointment)) is None
+    assert "Cita confirmada" in book(context(db, "agéndala"), target)
+    tools.cancelar_cita(context(db, "Cancela mi cita"), target)
+    assert "¿Confirmas?" in tools.cancelar_cita(context(db, "agéndala"), target)
+    assert db.scalar(select(Appointment)).status == "confirmed"
+    assert "cancelada" in tools.cancelar_cita(context(db, "cancélala"), target)

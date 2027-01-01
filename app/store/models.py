@@ -1,8 +1,19 @@
 from __future__ import annotations
 
 from datetime import datetime
+from decimal import Decimal
 
-from sqlalchemy import DateTime, ForeignKey, Index, String, Text, UniqueConstraint, func, text
+from sqlalchemy import (
+    DateTime,
+    ForeignKey,
+    Index,
+    Numeric,
+    String,
+    Text,
+    UniqueConstraint,
+    func,
+    text,
+)
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
 from app.store.calendar_time import CalendarDateTime
@@ -55,6 +66,7 @@ class Appointment(Base):
     wa_id: Mapped[str] = mapped_column(String(32), index=True)
     customer_name: Mapped[str] = mapped_column(String(120))
     service: Mapped[str] = mapped_column(String(80))
+    price_mxn: Mapped[Decimal | None] = mapped_column(Numeric(10, 2))
     duration_minutes: Mapped[int] = mapped_column(default=30, server_default=text("30"))
     barber: Mapped[str | None] = mapped_column(String(80), nullable=True, index=True)
     starts_at: Mapped[datetime] = mapped_column(CalendarDateTime, index=True)
@@ -121,6 +133,41 @@ class AppointmentEvent(Base):
     action: Mapped[str] = mapped_column(String(32))
     detail: Mapped[str] = mapped_column(Text, default="")
     created_at: Mapped[datetime] = mapped_column(DateTime, server_default=func.now())
+
+
+class CalendarLink(Base):
+    """Stable remote identity; changing configuration must never redirect old events."""
+
+    __tablename__ = "calendar_links"
+    appointment_id: Mapped[int] = mapped_column(ForeignKey("appointments.id"), primary_key=True)
+    calendar_id: Mapped[str] = mapped_column(String(1024))
+    event_id: Mapped[str] = mapped_column(String(64), unique=True)
+    last_payload: Mapped[str] = mapped_column(Text, default="")
+
+
+class CalendarOutbox(Base):
+    """Immutable snapshots, ordered per appointment, committed with the booking."""
+
+    __tablename__ = "calendar_outbox"
+    id: Mapped[int] = mapped_column(primary_key=True, autoincrement=True)
+    appointment_id: Mapped[int] = mapped_column(ForeignKey("appointments.id"), index=True)
+    calendar_id: Mapped[str] = mapped_column(String(1024))
+    event_id: Mapped[str] = mapped_column(String(64))
+    operation: Mapped[str] = mapped_column(String(16))
+    barber: Mapped[str] = mapped_column(String(80))
+    payload: Mapped[str] = mapped_column(Text)
+    status: Mapped[str] = mapped_column(String(16), default="pending")
+    attempts: Mapped[int] = mapped_column(default=0)
+    available_at: Mapped[datetime] = mapped_column(DateTime)
+    lease_token: Mapped[str | None] = mapped_column(String(32))
+    last_error: Mapped[str | None] = mapped_column(String(80))
+    synced_at: Mapped[datetime | None] = mapped_column(DateTime)
+    created_at: Mapped[datetime] = mapped_column(DateTime, server_default=func.now())
+
+    __table_args__ = (
+        Index("ix_calendar_ready", "status", "available_at"),
+        Index("ix_calendar_order", "appointment_id", "id"),
+    )
 
 
 class ScheduleBlock(Base):

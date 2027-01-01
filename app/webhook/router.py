@@ -13,6 +13,22 @@ from app.webhook.signature import is_valid_signature
 logger = logging.getLogger(__name__)
 router = APIRouter()
 MAX_WEBHOOK_BYTES = 1024 * 1024
+MAX_JSON_DEPTH = 64
+
+
+def _within_depth_limit(payload) -> bool:
+    # Iterative validation also works on Python versions whose JSON parser
+    # accepts nesting deeper than the normal Python recursion limit.
+    stack = [(payload, 0)]
+    while stack:
+        value, depth = stack.pop()
+        if depth > MAX_JSON_DEPTH:
+            return False
+        if isinstance(value, dict):
+            stack.extend((child, depth + 1) for child in value.values())
+        elif isinstance(value, list):
+            stack.extend((child, depth + 1) for child in value)
+    return True
 
 
 @router.get("/webhook")
@@ -51,10 +67,10 @@ async def receive(request: Request) -> Response:
         import json
 
         payload = json.loads(raw_body)
-    except ValueError:
+    except (ValueError, RecursionError):
         logger.warning("payload JSON inválido en webhook")
         return Response(status_code=400)
-    if not isinstance(payload, dict):
+    if not isinstance(payload, dict) or not _within_depth_limit(payload):
         return Response(status_code=400)
     await run_in_threadpool(process_receipts, payload)
     await run_in_threadpool(process_opt_out, payload)

@@ -3,6 +3,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 
 import pytest
+from conftest import set_test_env
 from pydantic import ValidationError
 from pydantic_ai.messages import ModelResponse, TextPart, ToolCallPart, ToolReturnPart
 from pydantic_ai.models.function import FunctionModel
@@ -34,7 +35,7 @@ def setup(monkeypatch):
         "BARBER_JESUS_WA_ID": JESUS,
         "BARBER_YADIER_WA_ID": YADIER,
     }.items():
-        monkeypatch.setenv(key, value)
+        set_test_env(monkeypatch, key, value)
     get_settings.cache_clear()
     get_agent.cache_clear()
     support.get_support_reviewer.cache_clear()
@@ -170,8 +171,8 @@ def test_ambiguous_barber_asks_before_any_notice(setup, db, fake_redis, barbers)
 def test_missing_barber_contact_does_not_silently_notify_owner_or_webhook(
     setup, db, fake_redis, monkeypatch
 ):
-    monkeypatch.setenv("BARBER_OBED_WA_ID", "")
-    monkeypatch.setenv("ESCALATION_WEBHOOK_URL", "https://example.invalid/hook")
+    set_test_env(monkeypatch, "BARBER_OBED_WA_ID", "")
+    set_test_env(monkeypatch, "ESCALATION_WEBHOOK_URL", "https://example.invalid/hook")
     get_settings.cache_clear()
     webhook = Mock()
     monkeypatch.setattr(escalation.httpx, "post", webhook)
@@ -198,7 +199,7 @@ def test_reviewed_manual_billing_issue_goes_to_owner(setup, db, fake_redis):
 
 
 def test_dedupe_is_per_destination_and_handles_owner_also_jesus(setup, fake_redis, monkeypatch):
-    monkeypatch.setenv("BARBER_JESUS_WA_ID", OWNER)
+    set_test_env(monkeypatch, "BARBER_JESUS_WA_ID", OWNER)
     get_settings.cache_clear()
     assert escalation.notify_human(CLIENT, "Atención general") == "sent"
     assert escalation.notify_human(CLIENT, "Hablar con Jesús", target="Jesús") == "recent"

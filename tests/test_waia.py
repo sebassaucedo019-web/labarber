@@ -6,6 +6,7 @@ from unittest.mock import Mock
 
 import httpx
 import pytest
+from conftest import set_test_env
 from sqlalchemy import create_engine, func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import sessionmaker
@@ -51,9 +52,8 @@ def db(tmp_path, monkeypatch, fake_redis):
         "BARBER_OBED_WA_ID": OBED,
         "BARBER_JESUS_WA_ID": JESUS,
         "AUTOMATIC_NOTICES_ENABLED": "false",
-        "BARBERS": "[]",
     }.items():
-        monkeypatch.setenv(key, value)
+        set_test_env(monkeypatch, key, value)
     get_settings.cache_clear()
     yield factory
     engine.dispose()
@@ -533,3 +533,38 @@ def test_legacy_withdrawal_rejects_old_retry_but_accepts_recent_resubscription(d
 @pytest.mark.parametrize("state", [{}, [], None])
 def test_malformed_delivery_state_is_ignored_without_crashing(db, state):
     receipts.process_receipts(payload({"statuses": [{"status": state, "id": "wamid.fake"}]}))
+
+
+@pytest.mark.parametrize("identity", ["9" * 5000, "9223372036854775808", "١", "0", "-1"])
+def test_invalid_receipt_identity_does_not_crash_database(db, identity):
+    receipts.process_receipts(
+        payload(
+            {
+                "statuses": [
+                    {
+                        "status": "delivered",
+                        "id": "wamid.fake",
+                        "recipient_id": CLIENT,
+                        "timestamp": str(int(datetime.now(UTC).timestamp())),
+                        "biz_opaque_callback_data": f"waia:{identity}:{'a' * 32}",
+                    }
+                ]
+            }
+        )
+    )
+
+
+def test_reminder_withdrawal_works_even_with_business_timezone_unconfigured(db, monkeypatch):
+    with db() as session:
+        row = appointment(session)
+        session.commit()
+        identity = row.id
+    monkeypatch.setenv("BUSINESS_TIMEZONE", "")
+    monkeypatch.setenv("BUSINESS_CONFIG_CONFIRMED", "false")
+    get_settings.cache_clear()
+    receipts.process_opt_out(preference_command("BAJA", str(int(datetime.now(UTC).timestamp()))))
+    with db() as session:
+        assert (
+            session.scalar(select(Appointment.reminder_consent).where(Appointment.id == identity))
+            is False
+        )

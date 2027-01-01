@@ -44,6 +44,8 @@ def extract_text_messages(
                 if not isinstance(message, dict):
                     continue
                 message_type = message.get("type")
+                if not isinstance(message_type, str):
+                    continue
                 kind = "text"
                 if message_type == "text":
                     text_data = message.get("text", {})

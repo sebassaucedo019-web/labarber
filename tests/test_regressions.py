@@ -2,6 +2,7 @@ from datetime import timedelta
 from types import SimpleNamespace
 
 import pytest
+from conftest import set_test_env
 from sqlalchemy import create_engine
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
@@ -29,8 +30,8 @@ def db():
 
 @pytest.fixture
 def staff(monkeypatch):
-    monkeypatch.setenv("OWNER_WA_ID", "6140000000")
-    monkeypatch.setenv("BARBER_OBED_WA_ID", "6141111111")
+    set_test_env(monkeypatch, "OWNER_WA_ID", "6140000000")
+    set_test_env(monkeypatch, "BARBER_OBED_WA_ID", "6141111111")
     get_settings.cache_clear()
 
 

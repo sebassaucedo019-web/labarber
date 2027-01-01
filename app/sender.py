@@ -3,6 +3,7 @@ import logging
 import httpx
 from pywa import WhatsApp
 
+from app import business
 from app.config import get_settings
 from app.identity import normalize_phone
 from app.observability import hash_wa_id
@@ -84,6 +85,8 @@ def welcome_menu_text(wa_id: str) -> str:
 
 def send_welcome_buttons(wa_id: str) -> bool:
     """Send the first-message menu; fall back to text if Meta rejects it."""
+    if not business.ready():
+        return send_text(wa_id, business.SETUP_REPLY)
     settings = get_settings()
     recipient = _meta_recipient_id(wa_id)
     body, buttons = welcome_menu_content(wa_id)

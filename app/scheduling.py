@@ -1,12 +1,12 @@
 """Reservation rules, staff schedules and persistent appointment state."""
 
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from functools import wraps
-from zoneinfo import ZoneInfo
 
 from sqlalchemy import select, text, update
 from sqlalchemy.orm import Session
 
+from app import business
 from app.config import get_settings
 from app.staff import working_slot
 from app.store.models import Appointment, AppointmentEvent, NotificationOutbox, ScheduleBlock
@@ -20,11 +20,10 @@ LABELS = {
     "cancelled": "Cancelada",
     "no_show": "No asistió",
 }
-BUSINESS_TZ = ZoneInfo("America/Chihuahua")
 
 
 def local_now() -> datetime:
-    return datetime.now(BUSINESS_TZ).replace(tzinfo=None)
+    return datetime.now(business.timezone()).replace(tzinfo=None)
 
 
 def calendar_lock(session: Session) -> None:
@@ -51,11 +50,23 @@ def close_calendar_transaction(operation):
 
 
 def service_duration(service: str) -> int:
-    return get_settings().service_durations.get(service, 30)
-
-
-def booking_time_error(at: datetime, now: datetime) -> str | None:
     settings = get_settings()
+    return settings.service_durations.get(service, settings.services[service].duration_minutes)
+
+
+def booking_time_error(at: datetime, now: datetime, duration_minutes: int = 30) -> str | None:
+    settings = get_settings()
+    from app.store.calendar_time import to_utc
+
+    try:
+        elapsed = timedelta(minutes=duration_minutes)
+        actual_elapsed = to_utc(at + elapsed) - to_utc(at)
+    except (ValueError, OverflowError):
+        return "Esa hora local es ambigua o no existe por el cambio de horario. Elige otra hora."
+    if actual_elapsed != elapsed:
+        return (
+            "Ese servicio cruza un cambio de horario. Elige otra hora para conservar su duración."
+        )
     if at <= now:
         return "Esa fecha y hora ya pasó."
     if at - now < timedelta(minutes=settings.booking_min_notice_minutes):
@@ -111,13 +122,18 @@ def available(
 def available_times(session, barber, day, now, duration_minutes=30):
     start = datetime.combine(day, datetime.min.time())
     end = start + timedelta(days=1)
+    # A civil-day boundary may itself be ambiguous/nonexistent (e.g. Havana).
+    # Use aware instants for broad DB bounds; individual slots are validated below.
+    zone = business.timezone()
+    start_utc = start.replace(tzinfo=zone, fold=0).astimezone(UTC)
+    end_utc = end.replace(tzinfo=zone, fold=0).astimezone(UTC)
     occupied = list(
         session.scalars(
             select(Appointment).where(
                 Appointment.barber == barber,
                 Appointment.status != "cancelled",
-                Appointment.starts_at >= start - timedelta(days=1),
-                Appointment.starts_at < end,
+                Appointment.starts_at >= start_utc - timedelta(days=1),
+                Appointment.starts_at < end_utc,
             )
         ).all()
     )
@@ -125,15 +141,15 @@ def available_times(session, barber, day, now, duration_minutes=30):
         select(ScheduleBlock).where(
             ScheduleBlock.barber == barber,
             ScheduleBlock.active.is_(True),
-            ScheduleBlock.starts_at < end,
-            ScheduleBlock.ends_at > start,
+            ScheduleBlock.starts_at < end_utc,
+            ScheduleBlock.ends_at > start_utc,
         )
     ).all()
     return [
         at
         for half in range(48)
         for at in (start + timedelta(minutes=half * 30),)
-        if booking_time_error(at, now) is None
+        if booking_time_error(at, now, duration_minutes) is None
         and working_slot(barber, at, duration_minutes)
         and not any(
             row.starts_at < at + timedelta(minutes=duration_minutes)
@@ -151,6 +167,10 @@ def audit(session, appointment_id, actor, action, detail=""):
     session.add(
         AppointmentEvent(appointment_id=appointment_id, actor=actor, action=action, detail=detail)
     )
+    if appointment_id is not None and action in {"book", "reschedule", "cancel"}:
+        from app.google_calendar_sync import stage_appointment
+
+        stage_appointment(session, session.get(Appointment, appointment_id))
 
 
 def invalidate_notices(session, appointment_id):

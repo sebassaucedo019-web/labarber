@@ -10,6 +10,7 @@ from uuid import uuid4
 from sqlalchemy import exists, or_, select, update
 from sqlalchemy.orm import Session, aliased
 
+from app import business
 from app.appointment_template import send_appointment_template
 from app.config import get_settings
 from app.identity import normalize_phone
@@ -200,6 +201,8 @@ def finish_delivery(
 
 
 def dispatch_pending(stop: Event | None = None, limit: int = 20) -> int:
+    if not business.ready():
+        return 0
     processed = 0
     while processed < limit and not (stop and stop.is_set()):
         delivery = claim_notification()
@@ -279,6 +282,8 @@ def outbox_dispatcher():
 
 def deliver_notification(recipient: str, message: str) -> None:
     """Compatibility for notification jobs already stored in RQ before this upgrade."""
+    if not business.ready():
+        raise RuntimeError("La configuración del negocio no está confirmada")
     if not window_is_open(recipient):
         logger.error(
             "aviso legado fuera de ventana; requiere revisión wa_id_hash=%s", hash_wa_id(recipient)
