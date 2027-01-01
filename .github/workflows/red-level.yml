@@ -1,0 +1,33 @@
+name: Red Level Docker
+
+on:
+  push:
+    branches: [red-level-revival]
+
+permissions:
+  contents: read
+
+jobs:
+  smoke:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    env:
+      COMPOSE_FILE: deploy/red-level/compose.smoke.yml
+      COMPOSE_PROJECT_NAME: red-level-check
+      COMPOSE_DISABLE_ENV_FILE: "1"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Construir la imagen
+        run: docker build --tag red-level-check .
+      - name: Iniciar web, worker, PostgreSQL y Redis aislados
+        run: docker compose up -d --wait --wait-timeout 120
+      - name: Verificar rutas, firma y ejecución de trabajos
+        run: docker compose exec -T web python - < deploy/red-level/smoke.py
+      - name: Diagnóstico de los contenedores de prueba
+        if: failure()
+        run: docker compose logs --tail 60
+      - name: Retirar servicios de prueba
+        if: always()
+        run: docker compose down --volumes
