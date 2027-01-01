@@ -142,7 +142,7 @@ si en otro trabajo se necesita migrar datos históricos.
 
 ## Google Calendar: sincronización bot → calendario
 
-La integración ya está en el código local, pero **no se ha conectado ni probado
+La integración ya está en el código, pero **no se ha conectado ni probado
 con un calendario real**. PostgreSQL sigue siendo la fuente de verdad. Al crear,
 mover o cancelar una cita, guarda un trabajo durable en la misma transacción. El
 worker envía cambios en orden por cita, con ID de evento estable y reintentos
@@ -150,8 +150,8 @@ limitados. Cada barbero tiene un color. No se incluyen teléfonos ni se invita a
 clientes. Editar un evento en Google no cambia ni bloquea citas del bot.
 
 Para activarla en Railway, configura en ambos servicios el mismo calendario,
-ID, cuenta de servicio y colores. Comparte el calendario con la cuenta de servicio
-en modo **Hacer cambios en eventos** y habilita Calendar API en Google Cloud.
+ID, cuenta de servicio y colores. Sigue la [guía de conexión](google-calendar.md).
+La cuenta de servicio necesita poder editar el calendario y ver los eventos privados.
 Guarda el JSON de la cuenta únicamente como secreto en Railway. Mantén
 `GOOGLE_CALENDAR_ENABLED=false` hasta verificar permisos.
 
@@ -161,9 +161,13 @@ plan para migrar sus eventos.
 
 Comandos operativos, desde el worker y con las mismas variables:
 
-- `python -m app.google_calendar_sync --check-read`: prueba lectura; no escritura.
-- `python -m app.google_calendar_sync --test-write`: crea y elimina un evento
-  privado temporal para probar escritura en el calendario dedicado.
+- `python -m app.google_calendar_sync --check-config` revisa los parámetros de
+  Calendar sin contactar a Google. Los tres comandos de comprobación usan
+  variables de entorno explícitas y omiten el archivo local `.env`.
+- `python -m app.google_calendar_sync --check-read` comprueba nombre, permisos
+  y zona horaria sin solicitar detalles de citas.
+- `python -m app.google_calendar_sync --test-write` crea, modifica y elimina un
+  evento privado temporal del calendario dedicado.
 - `python -m app.google_calendar_sync --enqueue-existing`: encola citas futuras
   activas que existían antes de habilitar Calendar.
 - `python -m app.google_calendar_sync --status`: muestra conteos de trabajos.

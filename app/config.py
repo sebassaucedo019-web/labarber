@@ -56,7 +56,117 @@ class BarberConfig(BaseModel):
         return self
 
 
-class Settings(BaseSettings):
+class CalendarSettings(BaseSettings):
+    """Calendar CLI uses only explicit environment variables, never a local .env."""
+
+    model_config = SettingsConfigDict(extra="ignore", hide_input_in_errors=True)
+
+    barbers: list[BarberConfig] = Field(default_factory=list)
+    business_name: str = Field(default="Red Level Barber", min_length=1, max_length=120)
+    business_timezone: str = ""
+    google_calendar_enabled: bool = False
+    google_calendar_id: str = ""
+    google_service_account_json: SecretStr = SecretStr("")
+    google_calendar_colors: dict[str, str] = Field(default_factory=dict)
+
+    @model_validator(mode="after")
+    def valid_google_calendar(self):
+        self.google_calendar_id = self.google_calendar_id.strip()
+        if not self.google_calendar_enabled:
+            return self
+        self.validate_calendar_access()
+        self.validate_calendar_colors()
+        return self
+
+    def validate_calendar_colors(self) -> None:
+        colors = self.google_calendar_colors
+        if (
+            not self.barbers
+            or set(colors) != {barber.name for barber in self.barbers}
+            or len(set(colors.values())) != len(colors)
+            or any(value not in {str(i) for i in range(1, 12)} for value in colors.values())
+        ):
+            raise ValueError(
+                "GOOGLE_CALENDAR_COLORS requiere un ID válido y distinto por barbero (1–11)"
+            )
+
+    def validate_calendar_access(self) -> None:
+        """Validate the same destination and identity for probes and live dispatch."""
+        self.validate_calendar_id()
+        self.validate_service_account()
+
+    def validate_calendar_id(self) -> None:
+        if (
+            not self.google_calendar_id
+            or self.google_calendar_id.casefold() in {"primary", ".", ".."}
+            or self.google_calendar_id.casefold().endswith(("@gmail.com", "@googlemail.com"))
+            or "/" in self.google_calendar_id
+            or len(self.google_calendar_id) > 1024
+            or any(c.isspace() for c in self.google_calendar_id)
+        ):
+            raise ValueError("GOOGLE_CALENDAR_ID debe identificar un calendario dedicado")
+
+    def validate_service_account(self) -> None:
+        try:
+            info = json.loads(self.google_service_account_json.get_secret_value())
+            valid = (
+                isinstance(info, dict)
+                and info.get("type") == "service_account"
+                and isinstance(info.get("client_email"), str)
+                and info["client_email"].endswith(".gserviceaccount.com")
+                and isinstance(info.get("private_key"), str)
+                and "BEGIN PRIVATE KEY" in info["private_key"]
+                and info.get("token_uri") == "https://oauth2.googleapis.com/token"
+                and info.get("universe_domain", "googleapis.com") == "googleapis.com"
+            )
+        except (ValueError, TypeError):
+            valid = False
+        if not valid:
+            raise ValueError(
+                "GOOGLE_SERVICE_ACCOUNT_JSON no contiene una cuenta de servicio válida"
+            )
+
+    @field_validator("business_name")
+    @classmethod
+    def valid_business_name(cls, value):
+        value = value.strip()
+        if not value or any(ord(c) < 32 for c in value):
+            raise ValueError("Nombre del negocio inválido")
+        return value
+
+    @field_validator("business_timezone")
+    @classmethod
+    def valid_timezone(cls, value):
+        value = value.strip()
+        if value:
+            try:
+                ZoneInfo(value)
+            except (ZoneInfoNotFoundError, ValueError) as exc:
+                raise ValueError("Usa una zona horaria IANA válida") from exc
+        return value
+
+    @field_validator("barbers")
+    @classmethod
+    def unique_barbers(cls, value):
+        import unicodedata
+
+        from app.identity import normalize_phone
+
+        names = [
+            "".join(
+                c
+                for c in unicodedata.normalize("NFD", b.name.casefold())
+                if not unicodedata.combining(c)
+            )
+            for b in value
+        ]
+        phones = [normalize_phone(b.phone) for b in value if b.phone]
+        if len(names) != len(set(names)) or len(phones) != len(set(phones)):
+            raise ValueError("Barberos o teléfonos duplicados")
+        return value
+
+
+class Settings(CalendarSettings):
     model_config = SettingsConfigDict(
         env_file=".env",
         extra="ignore",
@@ -88,10 +198,7 @@ class Settings(BaseSettings):
     crm_webhook_url: str | None = None
     escalation_webhook_url: str | None = None
     owner_wa_id: str | None = None
-    barbers: list[BarberConfig] = Field(default_factory=list)
-    business_name: str = Field(default="Red Level Barber", min_length=1, max_length=120)
     business_config_confirmed: bool = False
-    business_timezone: str = ""
     services: dict[str, ServiceConfig] = Field(default_factory=dict)
     cancellation_notice_minutes: int | None = Field(default=None, ge=0, le=43200)
     automatic_notices_enabled: bool = False
@@ -100,56 +207,6 @@ class Settings(BaseSettings):
     appointment_template_name: str = ""
     support_template_name: str = ""
     notification_template_language: str = "es_MX"
-    google_calendar_enabled: bool = False
-    google_calendar_id: str = ""
-    google_service_account_json: SecretStr = SecretStr("")
-    google_calendar_colors: dict[str, str] = Field(default_factory=dict)
-
-    @model_validator(mode="after")
-    def valid_google_calendar(self):
-        self.google_calendar_id = self.google_calendar_id.strip()
-        if not self.google_calendar_enabled:
-            return self
-        self.validate_calendar_access()
-        colors = self.google_calendar_colors
-        if (
-            not self.barbers
-            or set(colors) != {barber.name for barber in self.barbers}
-            or len(set(colors.values())) != len(colors)
-            or any(value not in {str(i) for i in range(1, 12)} for value in colors.values())
-        ):
-            raise ValueError(
-                "GOOGLE_CALENDAR_COLORS requiere un ID válido y distinto por barbero (1–11)"
-            )
-        return self
-
-    def validate_calendar_access(self) -> None:
-        """Validate the same destination and identity for probes and live dispatch."""
-        if (
-            not self.google_calendar_id
-            or self.google_calendar_id.casefold() in {"primary", ".", ".."}
-            or len(self.google_calendar_id) > 1024
-            or any(c.isspace() for c in self.google_calendar_id)
-        ):
-            raise ValueError("GOOGLE_CALENDAR_ID debe identificar un calendario dedicado")
-        try:
-            info = json.loads(self.google_service_account_json.get_secret_value())
-            valid = (
-                isinstance(info, dict)
-                and info.get("type") == "service_account"
-                and isinstance(info.get("client_email"), str)
-                and info["client_email"].endswith(".gserviceaccount.com")
-                and isinstance(info.get("private_key"), str)
-                and "BEGIN PRIVATE KEY" in info["private_key"]
-                and info.get("token_uri") == "https://oauth2.googleapis.com/token"
-                and info.get("universe_domain", "googleapis.com") == "googleapis.com"
-            )
-        except (ValueError, TypeError):
-            valid = False
-        if not valid:
-            raise ValueError(
-                "GOOGLE_SERVICE_ACCOUNT_JSON no contiene una cuenta de servicio válida"
-            )
 
     @model_validator(mode="after")
     def valid_booking_policy(self):
@@ -164,25 +221,6 @@ class Settings(BaseSettings):
         ):
             raise ValueError("La anticipación mínima debe ser menor que la máxima")
         return self
-
-    @field_validator("business_name")
-    @classmethod
-    def valid_business_name(cls, value):
-        value = value.strip()
-        if not value or any(ord(c) < 32 for c in value):
-            raise ValueError("Nombre del negocio inválido")
-        return value
-
-    @field_validator("business_timezone")
-    @classmethod
-    def valid_timezone(cls, value):
-        value = value.strip()
-        if value:
-            try:
-                ZoneInfo(value)
-            except (ZoneInfoNotFoundError, ValueError) as exc:
-                raise ValueError("Usa una zona horaria IANA válida") from exc
-        return value
 
     @field_validator("services")
     @classmethod
@@ -215,26 +253,6 @@ class Settings(BaseSettings):
         if self.cancellation_notice_minutes is None:
             missing.append("CANCELLATION_NOTICE_MINUTES")
         return missing
-
-    @field_validator("barbers")
-    @classmethod
-    def unique_barbers(cls, value):
-        import unicodedata
-
-        from app.identity import normalize_phone
-
-        names = [
-            "".join(
-                c
-                for c in unicodedata.normalize("NFD", b.name.casefold())
-                if not unicodedata.combining(c)
-            )
-            for b in value
-        ]
-        phones = [normalize_phone(b.phone) for b in value if b.phone]
-        if len(names) != len(set(names)) or len(phones) != len(set(phones)):
-            raise ValueError("Barberos o teléfonos duplicados")
-        return value
 
     @field_validator(
         "meta_app_secret",

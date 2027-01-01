@@ -4,7 +4,7 @@ import json
 from functools import lru_cache
 from urllib.parse import quote
 
-from app.config import get_settings
+from app.config import CalendarSettings, get_settings, normalized_name
 
 API = "https://www.googleapis.com/calendar/v3/calendars/"
 SCOPE = "https://www.googleapis.com/auth/calendar.events"
@@ -70,12 +70,21 @@ class CalendarClient:
         raise CalendarError("invalid_response", retryable=True)
 
     def check_read_access(self, calendar_id):
-        # This proves read access only. A live create/change/delete test proves writing.
-        self._request(
+        # Request collection metadata only, never read a customer's event for a probe.
+        response = self._request(
             "GET",
             API + quote(calendar_id, safe="") + "/events",
-            params={"maxResults": 1, "fields": "items(id)"},
+            params={"maxResults": 1, "fields": "accessRole,timeZone,summary"},
         )
+        data = self._data(response)
+        if data.get("accessRole") not in (
+            "reader",
+            "writer",
+            "writerWithoutPrivateAccess",
+            "owner",
+        ):
+            raise CalendarError("calendar_read_permission_missing")
+        return data
 
     def test_write_access(self, calendar_id):
         """Create and immediately delete a private event; only use on the dedicated calendar."""
@@ -95,13 +104,37 @@ class CalendarClient:
             "reminders": {"useDefault": False},
         }
         url = API + quote(calendar_id, safe="") + "/events"
-        created = self._data(self._request("POST", url, json=body, params={"sendUpdates": "none"}))
-        returned_id = created.get("id")
-        if returned_id != event_id:
-            raise CalendarError("test_event_identity_mismatch")
-        self._request(
-            "DELETE", url + "/" + quote(event_id, safe=""), params={"sendUpdates": "none"}
-        )
+        event_url = url + "/" + event_id
+        params = {"sendUpdates": "none"}
+        body["extendedProperties"] = {"private": {"red_level_probe": event_id}}
+        created = False
+        try:
+            result = self._data(self._request("POST", url, json=body, params=params))
+            if result.get("id") != event_id:
+                raise CalendarError("test_event_identity_mismatch")
+            created = True
+            body = {**body, "summary": "Prueba de actualización Red Level Barber"}
+            body.pop("id")
+            updated = self._data(self._request("PUT", event_url, json=body, params=params))
+            if updated.get("id") != event_id or updated.get("summary") != body["summary"]:
+                raise CalendarError("test_event_update_failed")
+        except CalendarError as error:
+            # A timeout can follow a successful insert. Only clean up our own marker.
+            if not created and error.retryable:
+                probe = self._request("GET", event_url, allowed=(404, 410))
+                if probe.status_code == 200:
+                    remote = self._data(probe)
+                    marker = remote.get("extendedProperties", {}).get("private", {})
+                    created = (
+                        remote.get("id") == event_id and marker.get("red_level_probe") == event_id
+                    )
+            raise
+        finally:
+            if created:
+                try:
+                    self._request("DELETE", event_url, params=params, allowed=(410,))
+                except CalendarError:
+                    raise CalendarError("test_event_cleanup_failed") from None
         return event_id
 
     def apply(self, *, calendar_id, event_id, revision, operation, payload):
@@ -165,11 +198,10 @@ class CalendarClient:
         )
 
 
-def _create_client() -> CalendarClient:
+def _create_client(settings: CalendarSettings) -> CalendarClient:
     from google.auth.transport.requests import AuthorizedSession
     from google.oauth2.service_account import Credentials
 
-    settings = get_settings()
     try:
         settings.validate_calendar_access()
     except ValueError:
@@ -184,20 +216,50 @@ def _create_client() -> CalendarClient:
     return CalendarClient(session)
 
 
+def _inspect_destination(client, settings, *, writing):
+    metadata = client.check_read_access(settings.google_calendar_id)
+    role = metadata["accessRole"]
+    zone = settings.business_timezone
+    title = normalized_name(metadata.get("summary") or "")
+    matches = normalized_name(settings.business_name) == title
+    if writing and role not in ("writer", "owner"):
+        raise CalendarError("calendar_private_write_permission_missing")
+    if writing and not matches:
+        raise CalendarError("calendar_name_mismatch")
+    return {
+        "read_access": True,
+        "write_access": "not_tested",
+        "role": role,
+        "name_matches_business": matches,
+        "timezone_matches": metadata.get("timeZone") == zone if zone else None,
+    }
+
+
 @lru_cache
 def get_client() -> CalendarClient:
-    if not get_settings().google_calendar_enabled:
+    settings = get_settings()
+    if not settings.google_calendar_enabled:
         raise CalendarError("disabled")
-    return _create_client()
-
-
-def check_access(*, write: bool) -> None:
-    """Explicit CLI probe, independent of worker activation and the booking catalog."""
-    calendar_id = get_settings().google_calendar_id
-    client = _create_client()
+    client = _create_client(settings)
     try:
-        client.check_read_access(calendar_id)
+        # Check the target before the first export, not on every idle poll.
+        _inspect_destination(client, settings, writing=True)
+    except Exception:
+        client.session.close()
+        raise
+    return client
+
+
+def check_access(*, write: bool) -> dict:
+    """Probe Calendar independently of the bot, database and local .env."""
+    settings = CalendarSettings()
+    calendar_id = settings.google_calendar_id
+    client = _create_client(settings)
+    try:
+        result = _inspect_destination(client, settings, writing=write)
         if write:
             client.test_write_access(calendar_id)
+            result.update(write_access=True, update_access=True, test_event_deleted=True)
+        return result
     finally:
         client.session.close()

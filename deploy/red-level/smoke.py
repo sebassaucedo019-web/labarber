@@ -4,12 +4,58 @@ import hashlib
 import hmac
 import os
 import time
+from datetime import datetime, timedelta
+from unittest.mock import patch
 
 import httpx
 from sqlalchemy import text
 
+from app import google_calendar_sync as calendar
+from app.config import get_settings
 from app.queue.client import get_queue
+from app.scheduling import audit
+from app.store.models import Appointment
 from app.store.postgres import get_session
+
+
+def check_calendar_jobs():
+    """Real PostgreSQL outbox, simulated Google. This process has no Google credentials."""
+    settings = get_settings()
+    with (
+        patch.object(settings, "google_calendar_enabled", True),
+        patch.object(settings, "google_calendar_id", "ci@example.test"),
+        patch.object(settings, "google_calendar_colors", {"Prueba": "7"}),
+        patch.object(calendar, "get_client") as google,
+        get_session() as db,
+    ):
+        appointment = Appointment(
+            wa_id="12025550123",
+            customer_name="Cliente de prueba",
+            barber="Prueba",
+            service="ensayo",
+            starts_at=datetime(2030, 1, 7, 9),
+            duration_minutes=30,
+        )
+        db.add(appointment)
+        db.flush()
+        audit(db, appointment.id, "ci", "book")
+        db.commit()
+        calendar.stage_appointment(db, appointment)
+        appointment.starts_at += timedelta(hours=1)
+        audit(db, appointment.id, "ci", "reschedule")
+        db.commit()
+        appointment.status = "cancelled"
+        audit(db, appointment.id, "ci", "cancel")
+        db.commit()
+        assert calendar.dispatch_pending() == 3
+        assert calendar.status_counts(db) == {"synced": 3}
+        calls = [call.kwargs for call in google.return_value.apply.call_args_list]
+        assert [call["operation"] for call in calls] == ["upsert", "upsert", "delete"]
+        assert len({call["event_id"] for call in calls}) == 1
+        assert calls[0]["payload"]["colorId"] == "7"
+        assert calls[1]["payload"]["start"]["dateTime"] == "2030-01-07T10:00:00+00:00"
+        assert calls[1]["payload"]["end"]["dateTime"] == "2030-01-07T10:30:00+00:00"
+        print("Calendar simulado con PostgreSQL. Alta, cambio y cancelación sin duplicados")
 
 
 def main():
@@ -38,6 +84,7 @@ def main():
         assert client.post("/webhook", content=body, headers=headers).status_code == 200
         print("Webhook verificado con datos de prueba")
 
+    check_calendar_jobs()
     queue = get_queue()
     assert queue.name == "agente-whatsapp"
     # No hay mensajes pendientes para esta conversación. No invoca IA ni Meta.

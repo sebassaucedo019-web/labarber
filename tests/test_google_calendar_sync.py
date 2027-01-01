@@ -42,18 +42,28 @@ def test_cli_can_check_access_before_enabling_dispatch(monkeypatch, capsys, writ
     monkeypatch.setenv("GOOGLE_CALENDAR_COLORS", "{}")
     monkeypatch.setenv("BARBERS", "[]")
     client = MagicMock()
-    monkeypatch.setattr(transport, "_create_client", lambda: client)
+    client.check_read_access.return_value = {
+        "accessRole": "writer",
+        "summary": "Red Level Barber",
+        "timeZone": "America/Chihuahua",
+    }
+    monkeypatch.setattr(transport, "_create_client", lambda settings: client)
     monkeypatch.setattr(sys, "argv", ["calendar", "--test-write" if write else "--check-read"])
     sync.main()
     output = json.loads(capsys.readouterr().out)
     assert output["read_access"] is True
+    assert output["role"] == "writer"
+    assert output["name_matches_business"] is True
+    assert output["timezone_matches"] is True
     client.check_read_access.assert_called_once_with(CALENDAR_ID)
     assert client.test_write_access.call_count == int(write)
     client.session.close.assert_called_once()
     assert sync.dispatch_pending() == 0
 
 
-@pytest.mark.parametrize("calendar_id", ["", "primary", "PRIMARY", ".."])
+@pytest.mark.parametrize(
+    "calendar_id", ["", "primary", "PRIMARY", "..", "test@gmail.com", "https://example.test"]
+)
 def test_disabled_probe_still_requires_dedicated_calendar(monkeypatch, calendar_id):
     configure_calendar(monkeypatch)
     monkeypatch.setenv("GOOGLE_CALENDAR_ENABLED", "false")
@@ -96,6 +106,100 @@ def database(tmp_path, monkeypatch):
         yield session, row
     engine.dispose()
     get_settings.cache_clear()
+
+
+def test_calendar_setup_does_not_use_other_secrets_or_dotenv(tmp_path, monkeypatch, capsys):
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / ".env").write_text("GOOGLE_CALENDAR_ID=legacy@example.test")
+    for key in ("DATABASE_URL", "META_APP_SECRET", "OPENAI_API_KEY", "GOOGLE_CALENDAR_ID"):
+        monkeypatch.delenv(key)
+    monkeypatch.setenv("GOOGLE_SERVICE_ACCOUNT_JSON", "private-placeholder")
+    monkeypatch.setenv("BARBERS", "[]")
+    monkeypatch.setattr(sys, "argv", ["calendar", "--check-config"])
+    with pytest.raises(SystemExit) as failure:
+        sync.main()
+    assert failure.value.code == 1
+    printed = capsys.readouterr().out
+    report = json.loads(printed)
+    assert "GOOGLE_CALENDAR_ID" in report["pending"]
+    assert "GOOGLE_SERVICE_ACCOUNT_JSON" in report["pending"]
+    assert report["google_access"] == "not_tested"
+    assert "private-placeholder" not in printed
+    assert "legacy" not in printed
+
+
+def test_preflight_offline_checks_distinct_colors(monkeypatch):
+    configure_calendar(monkeypatch)
+    monkeypatch.setenv("GOOGLE_CALENDAR_ENABLED", "false")
+    assert sync.calendar_configuration()["configured"]
+    monkeypatch.setenv("GOOGLE_CALENDAR_COLORS", '{"Obed":"1","Jesús":"1","Yadier":"2"}')
+    assert sync.calendar_configuration()["pending"] == ["GOOGLE_CALENDAR_COLORS"]
+
+
+@pytest.mark.parametrize(
+    ("role", "title", "code"),
+    [
+        ("reader", "Red Level Barber", "calendar_private_write_permission_missing"),
+        ("writer", "Otro negocio", "calendar_name_mismatch"),
+    ],
+)
+def test_wrong_calendar_or_permissions_never_write(monkeypatch, role, title, code):
+    configure_calendar(monkeypatch)
+    client = MagicMock()
+    client.check_read_access.return_value = {
+        "accessRole": role,
+        "summary": title,
+        "timeZone": "Etc/UTC",
+    }
+    monkeypatch.setattr(transport, "_create_client", lambda settings: client)
+    assert transport.check_access(write=False)["timezone_matches"] is False
+    with pytest.raises(CalendarError, match=code):
+        transport.check_access(write=True)
+    transport.get_client.cache_clear()
+    with pytest.raises(CalendarError, match=code):
+        transport.get_client()
+    client.test_write_access.assert_not_called()
+    client.apply.assert_not_called()
+
+
+def test_calendar_read_requests_metadata_only():
+    session = FakeSession([Response(200, {"accessRole": "reader"})])
+    assert CalendarClient(session).check_read_access(CALENDAR_ID)["accessRole"] == "reader"
+    assert session.calls[0][2]["params"]["fields"] == "accessRole,timeZone,summary"
+
+
+def test_probe_cleans_up_after_update_error():
+    class UpdateFailure(FakeSession):
+        def request(self, method, url, **kwargs):
+            if method == "POST":
+                self.responses.append(Response(201, {"id": kwargs["json"]["id"]}))
+            else:
+                self.responses.append(Response(403 if method == "PUT" else 204))
+            return super().request(method, url, **kwargs)
+
+    session = UpdateFailure([])
+    with pytest.raises(CalendarError, match="http_403"):
+        CalendarClient(session).test_write_access(CALENDAR_ID)
+    assert [call[0] for call in session.calls] == ["POST", "PUT", "DELETE"]
+
+
+@pytest.mark.parametrize("ours", [True, False])
+def test_probe_does_not_delete_another_event_after_timeout(ours):
+    class Timeout(FakeSession):
+        def request(self, method, url, **kwargs):
+            if method == "POST":
+                self.event = kwargs["json"]
+                self.responses.append(ReadTimeout())
+            elif method == "GET":
+                self.responses.append(Response(200, self.event if ours else {"id": "other"}))
+            else:
+                self.responses.append(Response(204))
+            return super().request(method, url, **kwargs)
+
+    session = Timeout([])
+    with pytest.raises(CalendarError, match="transport_error"):
+        CalendarClient(session).test_write_access(CALENDAR_ID)
+    assert ("DELETE" in [call[0] for call in session.calls]) is ours
 
 
 def test_appointment_snapshots_and_stable_event_id(database):
@@ -323,15 +427,19 @@ def test_temporary_write_check_creates_private_event_and_deletes_it(monkeypatch)
             self.calls.append((method, url, kwargs))
             if method == "POST":
                 return Response(201, {"id": kwargs["json"]["id"]})
+            if method == "PUT":
+                return Response(200, {"id": url.rsplit("/", 1)[1], **kwargs["json"]})
             return Response(204)
 
     created = WriteCheckSession([])
     event_id = CalendarClient(created).test_write_access(CALENDAR_ID)
     assert len(event_id) == 32
-    assert [call[0] for call in created.calls] == ["POST", "DELETE"]
+    assert [call[0] for call in created.calls] == ["POST", "PUT", "DELETE"]
     event = created.calls[0][2]["json"]
     assert event["id"] == event_id
     assert event["visibility"] == "private"
     assert event["transparency"] == "transparent"
     assert created.calls[1][1].endswith(event_id)
+    assert created.calls[2][1].endswith(event_id)
+    assert all(call[2]["params"]["sendUpdates"] == "none" for call in created.calls)
     get_settings.cache_clear()

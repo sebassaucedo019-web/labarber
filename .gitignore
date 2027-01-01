@@ -1,6 +1,13 @@
 .env
 .env.*
 !.env.example
+# Keep service-account downloads outside the working tree.
+secrets/
+red-level-*.json
+service-account*.json
+service_account*.json
+credentials*.json
+google-credentials*.json
 __pycache__/
 *.pyc
 .venv/

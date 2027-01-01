@@ -11,20 +11,28 @@ from html import escape
 from threading import Event, Thread
 from uuid import uuid4
 
+from pydantic import ValidationError
+from pydantic_settings import SettingsError
 from sqlalchemy import exists, func, select, update
 from sqlalchemy.orm import aliased
 
 from app import business
-from app.config import get_settings
+from app.config import CalendarSettings, get_settings
 from app.google_calendar_client import CalendarError, check_access, get_client
 from app.store.calendar_time import to_utc
 from app.store.models import Appointment, CalendarLink, CalendarOutbox
-from app.store.postgres import get_session
 
 logger = logging.getLogger(__name__)
 LEASE_SECONDS = 180
 MAX_ATTEMPTS = 8
 POLL_SECONDS = 5
+
+
+def get_session():
+    # Probing Google must never initialise SQLAlchemy or load the local bot .env.
+    from app.store.postgres import get_session as open_session
+
+    return open_session()
 
 
 def _now():
@@ -267,31 +275,60 @@ def status_counts(session):
     )
 
 
+def calendar_configuration():
+    """Local checks for a disabled deployment. Never print addresses, names or keys."""
+    settings = CalendarSettings()
+    pending = []
+    for variable, validate in (
+        ("GOOGLE_CALENDAR_ID", settings.validate_calendar_id),
+        ("GOOGLE_SERVICE_ACCOUNT_JSON", settings.validate_service_account),
+        ("GOOGLE_CALENDAR_COLORS", settings.validate_calendar_colors),
+    ):
+        try:
+            validate()
+        except ValueError:
+            pending.append(variable)
+    if not settings.business_timezone:
+        pending.append("BUSINESS_TIMEZONE")
+    if not settings.barbers:
+        pending.append("BARBERS")
+    return {
+        "configured": not pending,
+        "enabled": settings.google_calendar_enabled,
+        "pending": pending,
+        "barber_count": len(settings.barbers),
+        "google_access": "not_tested",
+    }
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     actions = parser.add_mutually_exclusive_group(required=True)
     actions.add_argument("--status", action="store_true")
+    actions.add_argument("--check-config", action="store_true")
     actions.add_argument("--check-read", action="store_true")
     actions.add_argument("--test-write", action="store_true")
     actions.add_argument("--enqueue-existing", action="store_true")
     actions.add_argument("--retry-failed", action="store_true")
     args = parser.parse_args()
-    settings = get_settings()
-    if args.check_read or args.test_write:
+    if args.check_config or args.check_read or args.test_write:
         try:
-            check_access(write=args.test_write)
-            if args.test_write:
-                print(
-                    json.dumps(
-                        {"read_access": True, "write_access": True, "test_event_deleted": True}
-                    )
-                )
-                return
+            report = (
+                calendar_configuration()
+                if args.check_config
+                else check_access(write=args.test_write)
+            )
         except CalendarError as error:
             print(json.dumps({"calendar_check": False, "error": error.code}))
             raise SystemExit(1) from None
-        print(json.dumps({"read_access": True, "write_access": "not_tested"}))
+        except (SettingsError, ValidationError):
+            print(json.dumps({"calendar_check": False, "error": "calendar_configuration_invalid"}))
+            raise SystemExit(1) from None
+        print(json.dumps(report))
+        if args.check_config and not report["configured"]:
+            raise SystemExit(1)
         return
+    settings = get_settings()
     with get_session() as session:
         if args.status:
             print(

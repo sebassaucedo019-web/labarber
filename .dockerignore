@@ -8,6 +8,12 @@ __pycache__/
 .env
 .env.*
 !.env.example
+secrets/
+**/red-level-*.json
+**/service-account*.json
+**/service_account*.json
+**/credentials*.json
+**/google-credentials*.json
 *.db
 *.db-*
 .uv-cache/
